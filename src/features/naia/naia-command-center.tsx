@@ -26,7 +26,11 @@ import {
   type VoicePlaybackHandle,
 } from "./voice-client";
 import { buildFirstClickHandler, shouldTriggerGreeting } from "./greeting";
-import { crmLeadStatuses, type CrmLeadDraft } from "@/features/crm/contracts";
+import {
+  crmLeadStatuses,
+  type CrmLeadDraft,
+  type CrmLeadSummary,
+} from "@/features/crm/contracts";
 
 type ApiResult = Omit<NaiaOrchestrationResult, "actions"> & {
   actions: SignedNaiaAction[];
@@ -112,8 +116,15 @@ const crmStatusLabels: Record<string, string> = {
   won: "Gagn\u00e9",
 };
 
-export function NaiaCommandCenter() {
+export function NaiaCommandCenter({
+  loadLeads,
+}: {
+  loadLeads?: () => Promise<CrmLeadSummary[]>;
+} = {}) {
   const router = useRouter();
+  // Same leads as the pipeline page, for the miniature of the search.
+  const [previewLeads, setPreviewLeads] = useState<CrmLeadSummary[]>([]);
+  const [questionId, setQuestionId] = useState(0);
   const [command, setCommand] = useState("");
   const [result, setResult] = useState<ApiResult | null>(null);
   const conversationRef = useRef<ConversationMessage[]>([]);
@@ -275,6 +286,18 @@ export function NaiaCommandCenter() {
     }
   }, [result]);
 
+  useEffect(() => {
+    let isMounted = true;
+    loadLeads?.()
+      .then((leads) => {
+        if (isMounted) setPreviewLeads(leads);
+      })
+      .catch(() => undefined);
+    return () => {
+      isMounted = false;
+    };
+  }, [loadLeads]);
+
   const speakText = useCallback(
     (rawText: string) => {
       const text = rawText
@@ -370,6 +393,7 @@ export function NaiaCommandCenter() {
     setIsRunning(true);
     setNotice("");
     setTranscript(cleanCommand);
+    setQuestionId((id) => id + 1);
     greetingPlayedRef.current = true;
     const announcement = announceSearch(cleanCommand, options.speak);
 
@@ -1005,7 +1029,10 @@ export function NaiaCommandCenter() {
             if (isVoiceOn) speechAudioRef.current?.pause();
             setIsVoiceOn(!isVoiceOn);
           }}
+          onOpenPage={(route) => router.push(route)}
+          previewLeads={previewLeads}
           question={transcript}
+          questionId={questionId}
           userName={userName}
         />
       ) : (

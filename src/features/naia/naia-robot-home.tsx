@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+
+import type { CrmLeadSummary } from "@/features/crm/contracts";
 
 import { naiaAgents, type NaiaAgentId } from "./agents";
+import { NaiaSearchPreview } from "./naia-search-preview";
+import { resolveSearchPreview } from "./quick-answers";
 import type { NaiaRobot, NaiaRobotMood } from "./naia-robot-scene";
 
 const TYPING_MS = 38;
@@ -236,12 +240,15 @@ export function NaiaRobotHome({
   onChangeCommand,
   onEnterCockpit,
   onOpenDashboard,
+  onOpenPage,
   onRunCommand,
   onStartVoice,
   onStopSpeaking,
   onStopVoice,
   onToggleVoice,
+  previewLeads,
   question,
+  questionId,
   userName,
 }: {
   activeAgentId: NaiaAgentId | null;
@@ -259,12 +266,15 @@ export function NaiaRobotHome({
   onChangeCommand: (value: string) => void;
   onEnterCockpit: () => void;
   onOpenDashboard: () => void;
+  onOpenPage: (route: string) => void;
   onRunCommand: (command: string) => void;
   onStartVoice: () => void;
   onStopSpeaking: () => void;
   onStopVoice: () => void;
   onToggleVoice: () => void;
+  previewLeads: CrmLeadSummary[];
   question: string;
+  questionId: number;
   userName: string;
 }) {
   const [isTyping, setIsTyping] = useState(false);
@@ -276,6 +286,10 @@ export function NaiaRobotHome({
       : isSpeaking || isTyping
         ? "speaking"
         : "idle";
+  const preview = useMemo(
+    () => resolveSearchPreview(question, previewLeads),
+    [question, previewLeads],
+  );
   const hasConversation = Boolean(question || answer || isRunning);
 
   const submit = () => {
@@ -420,6 +434,14 @@ export function NaiaRobotHome({
                 <small>{userName || "Vous"}</small>
                 <p>{question}</p>
               </div>
+            ) : null}
+            {preview && !isListening && !isTranscribing ? (
+              <NaiaSearchPreview
+                key={questionId}
+                leads={previewLeads}
+                onOpen={() => onOpenPage(preview.route)}
+                preview={preview}
+              />
             ) : null}
             {isRunning ? (
               <SearchProgress

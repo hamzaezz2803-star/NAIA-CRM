@@ -145,7 +145,11 @@ type ListTopic = {
   filter: (lead: CrmLeadSummary, now: Date) => boolean;
   keywords: string[];
   plural: string;
+  /** Page showing this list; the pipeline by default. */
+  route?: string;
   singular: string;
+  /** Pipeline column holding this list. */
+  status?: CrmLeadStatus;
 };
 
 const hasStatus = (status: CrmLeadStatus) => (lead: CrmLeadSummary) =>
@@ -171,6 +175,7 @@ const listTopics: ListTopic[] = [
     agentId: "meetings",
     empty: "Aucun meeting n'est fixé dans le CRM.",
     filter: hasStatus("meeting-booked"),
+    route: "/meetings",
     keywords: ["meetings", "meeting", "reunions", "reunion", "rdv", "rendez"],
     plural: "meetings sont fixés",
     singular: "meeting est fixé",
@@ -179,6 +184,7 @@ const listTopics: ListTopic[] = [
     agentId: "crm",
     empty: "Aucun lead n'est à relancer.",
     filter: hasStatus("to-follow-up"),
+    status: "to-follow-up",
     keywords: ["relancer", "relances", "relance"],
     plural: "leads sont à relancer",
     singular: "lead est à relancer",
@@ -187,6 +193,7 @@ const listTopics: ListTopic[] = [
     agentId: "crm",
     empty: "Aucun lead n'est à contacter.",
     filter: hasStatus("lead-to-contact"),
+    status: "lead-to-contact",
     keywords: ["contacter"],
     plural: "leads sont à contacter",
     singular: "lead est à contacter",
@@ -195,6 +202,7 @@ const listTopics: ListTopic[] = [
     agentId: "crm",
     empty: "Aucun lead n'est au statut Contacté.",
     filter: hasStatus("contacted"),
+    status: "contacted",
     keywords: ["contactes", "contacte"],
     plural: "leads sont contactés",
     singular: "lead est contacté",
@@ -203,6 +211,7 @@ const listTopics: ListTopic[] = [
     agentId: "crm",
     empty: "Aucune proposition n'est en attente.",
     filter: hasStatus("proposal-sent"),
+    status: "proposal-sent",
     keywords: ["propositions", "proposition", "propales", "propale", "offres"],
     plural: "propositions sont envoyées",
     singular: "proposition est envoyée",
@@ -211,6 +220,7 @@ const listTopics: ListTopic[] = [
     agentId: "crm",
     empty: "Aucune opportunité n'est encore gagnée.",
     filter: hasStatus("won"),
+    status: "won",
     keywords: ["gagnes", "gagnees", "gagne", "gagnee"],
     plural: "opportunités sont gagnées",
     singular: "opportunité est gagnée",
@@ -219,6 +229,7 @@ const listTopics: ListTopic[] = [
     agentId: "crm",
     empty: "Aucun client n'est enregistré.",
     filter: (lead) => Boolean(lead.companyName),
+    route: "/dashboard/clients",
     keywords: ["clients", "client", "entreprises", "societes"],
     plural: "clients sont dans le CRM",
     singular: "client est dans le CRM",
@@ -252,12 +263,7 @@ const neutralWords = new Set(
 
 export type ListAnswer = { agentId: "crm" | "meetings"; response: string };
 
-/** Real CRM list asked by the user ("liste des meetings"), if any. */
-export function answerListQuestion(
-  command: string,
-  crmLeads: CrmLeadSummary[],
-  now = new Date(),
-): ListAnswer | null {
+function parseListQuestion(command: string, now: Date) {
   const words = normalizePersonalQuery(command).split(" ");
   const topic = listTopics.find(({ keywords }) =>
     words.some((word) => matchesAny(word, keywords)),
@@ -273,18 +279,16 @@ export function answerListQuestion(
       word === "vous" ||
       matchesAny(word, allTopicWords),
   );
-  if (!isUnderstood) return null;
+  return isUnderstood ? { period: getPeriod(words, now), topic } : null;
+}
 
-  if (crmLeads.length === 0) {
-    return {
-      agentId: topic.agentId,
-      response:
-        "Je ne vois aucune donnée dans le CRM. Vérifie que tu es connecté avec Google.",
-    };
-  }
-
-  const period = getPeriod(words, now);
-  const leads = crmLeads
+/** Leads of the list, soonest first. */
+function selectLeads(
+  crmLeads: CrmLeadSummary[],
+  { period, topic }: NonNullable<ReturnType<typeof parseListQuestion>>,
+  now: Date,
+) {
+  return crmLeads
     .filter((lead) => topic.filter(lead, now))
     .filter(
       (lead) =>
@@ -294,6 +298,27 @@ export function answerListQuestion(
           dayOf(new Date(lead.leadDate)) <= period.to),
     )
     .sort((a, b) => (a.leadDate ?? "9999").localeCompare(b.leadDate ?? "9999"));
+}
+
+/** Real CRM list asked by the user ("liste des meetings"), if any. */
+export function answerListQuestion(
+  command: string,
+  crmLeads: CrmLeadSummary[],
+  now = new Date(),
+): ListAnswer | null {
+  const question = parseListQuestion(command, now);
+  if (!question) return null;
+
+  const { period, topic } = question;
+  if (crmLeads.length === 0) {
+    return {
+      agentId: topic.agentId,
+      response:
+        "Je ne vois aucune donnée dans le CRM. Vérifie que tu es connecté avec Google.",
+    };
+  }
+
+  const leads = selectLeads(crmLeads, question, now);
   const suffix = period ? ` ${period.label}` : "";
   if (leads.length === 0) {
     return {
@@ -344,4 +369,65 @@ function formatLead(lead: CrmLeadSummary) {
       ? ` (${new Intl.DateTimeFormat("fr-FR", { day: "numeric", month: "long", timeZone: TIME_ZONE }).format(date)})`
       : "";
   return `• ${name}${contact}${when}`;
+}
+
+export type SearchPreview = {
+  label: string;
+  /** Leads NAIA found; empty when it reads the whole page. */
+  matchIds: string[];
+  route: string;
+  /** Pipeline column being read. */
+  status?: CrmLeadStatus;
+};
+
+/** Page and leads concerned by a question, to show where NAIA looks. */
+export function resolveSearchPreview(
+  command: string,
+  crmLeads: CrmLeadSummary[],
+  now = new Date(),
+): SearchPreview | null {
+  const navigation = resolveNavigation(command);
+  if (navigation) return { ...navigation, matchIds: [] };
+
+  const pipeline = { label: "le pipeline", route: "/dashboard/leads" };
+  const text = normalizePersonalQuery(command);
+  if (/\bperdue?s?\b/.test(text)) {
+    const lost = crmLeads.filter(hasStatus("dead-end"));
+    return {
+      ...pipeline,
+      matchIds: lost.map((lead) => lead.id),
+      status: "dead-end",
+    };
+  }
+
+  const question = parseListQuestion(command, now);
+  if (question) {
+    const matchIds = selectLeads(crmLeads, question, now).map(({ id }) => id);
+    const { route = pipeline.route, status } = question.topic;
+    const page = destinations.find((item) => item.route === route)!;
+    return { label: page.label, matchIds, route, status };
+  }
+
+  const mentioned = crmLeads.filter((lead) => {
+    const company = normalizePersonalQuery(lead.companyName ?? "");
+    return company.length > 2 && text.includes(company);
+  });
+  if (mentioned.length > 0) {
+    return {
+      ...pipeline,
+      matchIds: mentioned.map((lead) => lead.id),
+      status: mentioned[0].status,
+    };
+  }
+
+  for (const word of text.split(" ")) {
+    if (/^(commercial|priorite)/.test(word)) {
+      return { ...pipeline, matchIds: [] };
+    }
+    const page = destinations.find(({ keywords }) =>
+      matchesAny(word, keywords),
+    );
+    if (page) return { label: page.label, matchIds: [], route: page.route };
+  }
+  return null;
 }

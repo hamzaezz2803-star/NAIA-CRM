@@ -53,6 +53,9 @@ Garder 3 questions par minute au maximum, et 30 questions orales par jour.
 Autres demandes qui marchent (connecté avec Google) : « liste des meetings », « quels leads sont en retard ? »,
 « liste des clients », « redirige-moi vers le pipeline », « ouvre les relances ».
 
+Pendant la recherche, une miniature du CRM montre la page et les leads utilisés pour la réponse. Si le jury demande :
+« c'est une visualisation de la source ; NAIA lit les données côté serveur, elle ne clique pas dans l'interface ».
+
 ### À éviter
 
 - Interroger NAIA sans être connecté avec Google : elle ne voit pas les leads et répond « 0 lead à relancer ».

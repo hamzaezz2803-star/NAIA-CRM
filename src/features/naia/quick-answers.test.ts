@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import type { CrmLeadSummary } from "@/features/crm/contracts";
 
-import { answerListQuestion, resolveNavigation } from "./quick-answers";
+import {
+  answerListQuestion,
+  resolveNavigation,
+  resolveSearchPreview,
+} from "./quick-answers";
 
 const now = new Date("2026-12-23T10:00:00Z");
 const lead = (values: Partial<CrmLeadSummary>): CrmLeadSummary => ({
@@ -54,6 +58,35 @@ describe("resolveNavigation", () => {
     "J'ai parlé à Karim du pipeline",
   ])("does not navigate for: %s", (command) => {
     expect(resolveNavigation(command)).toBeNull();
+  });
+});
+
+describe("resolveSearchPreview", () => {
+  const preview = (command: string) =>
+    resolveSearchPreview(command, leads, now);
+
+  it("shows the page and the leads the answer comes from", () => {
+    expect(preview("liste des meetings")).toMatchObject({
+      matchIds: ["Atlas", "Medina"],
+      route: "/meetings",
+    });
+    expect(
+      preview("Quelle est l'opportunité qui a été perdue ?"),
+    ).toMatchObject({
+      matchIds: ["Cèdre"],
+      route: "/dashboard/leads",
+      status: "dead-end",
+    });
+    expect(preview("Où en est Sahara ?")).toMatchObject({
+      matchIds: ["Sahara"],
+      status: "to-follow-up",
+    });
+    expect(preview("ouvre les relances")?.route).toBe("/dashboard/follow-ups");
+    expect(preview("Résume mon pipeline")).toMatchObject({ matchIds: [] });
+  });
+
+  it("shows nothing for a question unrelated to the app", () => {
+    expect(preview("Présente-toi, NAIA.")).toBeNull();
   });
 });
 
