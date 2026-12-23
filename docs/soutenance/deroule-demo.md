@@ -56,12 +56,21 @@ Autres demandes qui marchent (connecté avec Google) : « liste des meetings »,
 Pendant la recherche, une miniature du CRM montre la page et les leads utilisés pour la réponse. Si le jury demande :
 « c'est une visualisation de la source ; NAIA lit les données côté serveur, elle ne clique pas dans l'interface ».
 
+### Projets et documents (connecté avec Google)
+
+1. Ouvrir **Projects** : chaque lead « Gagné » est un projet.
+2. Cliquer sur **Créer le plan type (5 étapes)**, puis passer « Réunion de lancement » à **Terminé** : la barre avance.
+3. Cliquer sur **Créer le document** : le plan reprend les étapes. Compléter un passage, puis **Télécharger en Word**.
+
+À dire : « rien n'est envoyé au client et aucun prix n'est inventé, l'humain complète et valide ».
+
 ### À éviter
 
 - Interroger NAIA sans être connecté avec Google : elle ne voit pas les leads et répond « 0 lead à relancer ».
 - Le bouton « Relance IA » de la **carte** : les brouillons ne s'affichent que dans la fiche.
-- Docs Generator, transcription des meetings, brief quotidien, Slack, WhatsApp : non configurés.
-- Projects, HR, Finance, Automations : pages vitrines, à présenter comme des perspectives.
+- Pitch PowerPoint (en bas de Docs Generator), transcription des meetings, brief quotidien, Slack, WhatsApp : non configurés.
+- Questions à NAIA sur les projets : ses réponses utilisent encore des données simulées.
+- HR, Finance, Automations : pages vitrines, à présenter comme des perspectives.
 
 ## 4. Plan B : pas de base ou pas d'Internet
 
