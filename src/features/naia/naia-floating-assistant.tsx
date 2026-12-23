@@ -23,6 +23,7 @@ import { useNaiaPageContext } from "./naia-page-context";
 import type { NaiaActionDraft, NaiaOrchestrationResult } from "./orchestrator";
 import { formatNaiaPageContextLabel } from "./page-context";
 import {
+  describeMicrophoneError,
   createVoiceSilenceDetector,
   playElevenLabsVoice,
   primeVoicePlayback,
@@ -665,9 +666,9 @@ export function NaiaFloatingAssistant() {
           recorder.stop();
         }
       }, VOICE_RECORDING_MAX_MS);
-    } catch {
+    } catch (error) {
       setIsListening(false);
-      setNotice("Microphone indisponible ou permission refus\u00e9e.");
+      setNotice(describeMicrophoneError(error));
     }
   };
 

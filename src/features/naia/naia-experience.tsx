@@ -52,6 +52,7 @@ import {
   type RiskLevel,
 } from "./operating-data";
 import {
+  describeMicrophoneError,
   createVoiceSilenceDetector,
   playElevenLabsVoice,
   primeVoicePlayback,
@@ -492,14 +493,14 @@ export function NaiaExperience({
           recorder.stop();
         }
       }, VOICE_RECORDING_MAX_MS);
-    } catch {
+    } catch (error) {
       if (recordingTimeoutRef.current) {
         clearTimeout(recordingTimeoutRef.current);
         recordingTimeoutRef.current = null;
       }
 
       setIsListening(false);
-      setVoiceNotice("Microphone indisponible ou permission refusee.");
+      setVoiceNotice(describeMicrophoneError(error));
     }
   };
 

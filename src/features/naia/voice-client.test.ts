@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  describeMicrophoneError,
   playElevenLabsVoice,
   primeVoicePlayback,
   VOICE_PLAYBACK_RATE,
@@ -236,5 +237,27 @@ describe("NAIA voice client", () => {
     const utterance = speak.mock.calls[0][0] as FakeUtterance;
     expect(utterance.rate).toBe(VOICE_PLAYBACK_RATE);
     expect(onBlocked).toHaveBeenCalledOnce();
+  });
+});
+
+describe("describeMicrophoneError", () => {
+  const named = (name: string) => Object.assign(new Error(name), { name });
+
+  it("explains each microphone failure cause", () => {
+    expect(describeMicrophoneError(named("NotFoundError"))).toContain(
+      "Aucun micro détecté",
+    );
+    expect(describeMicrophoneError(named("NotAllowedError"))).toContain(
+      "Accès au micro refusé",
+    );
+    expect(describeMicrophoneError(named("NotReadableError"))).toContain(
+      "autre application",
+    );
+  });
+
+  it("keeps the generic notice for unknown failures", () => {
+    expect(describeMicrophoneError("boom")).toBe(
+      "Microphone indisponible ou permission refusée.",
+    );
   });
 });

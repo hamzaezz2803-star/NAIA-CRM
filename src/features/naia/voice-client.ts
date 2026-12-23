@@ -136,6 +136,26 @@ function getRmsLevel(samples: Uint8Array) {
  * playback that happens after transcription + orchestration + TTS fetches,
  * long after the gesture's transient activation has expired.
  */
+/**
+ * Turns a getUserMedia/MediaRecorder failure into an actionable French message
+ * instead of one generic notice for every cause.
+ */
+export function describeMicrophoneError(error: unknown) {
+  const name = error instanceof Error ? error.name : "";
+  switch (name) {
+    case "NotFoundError":
+    case "OverconstrainedError":
+      return "Aucun micro détecté. Branche un micro ou vérifie Windows > Confidentialité > Microphone.";
+    case "NotAllowedError":
+    case "SecurityError":
+      return "Accès au micro refusé. Autorise le micro pour ce site dans le navigateur (icône à gauche de l'adresse).";
+    case "NotReadableError":
+      return "Le micro est utilisé par une autre application. Ferme-la puis réessaie.";
+    default:
+      return "Microphone indisponible ou permission refusée.";
+  }
+}
+
 export function primeVoicePlayback() {
   if (typeof window === "undefined" || typeof Audio === "undefined") return;
   if (window.__naiaVoicePrimed) return;
