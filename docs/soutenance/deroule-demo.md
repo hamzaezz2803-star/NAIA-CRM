@@ -21,7 +21,8 @@ Vérifications faites le 23/12/2026.
 
 1. Brancher le chargeur, vérifier Internet, préparer un partage de connexion.
 2. Fermer les applications inutiles et couper les notifications Windows.
-3. Lancer `npm run dev`, se reconnecter avec Google.
+3. Lancer `npm run dev`, se reconnecter avec Google. **Utiliser Microsoft Edge** :
+   NAIA y parle avec la voix française naturelle « Denise ». Dans Chrome, la voix est plus robotique.
 4. Passer en **thème clair** (icône soleil/lune) : en thème sombre, les libellés du
    formulaire « Nouveau lead » sont illisibles.
 5. Ouvrir une fois chaque page de la démo, pour qu'elles soient déjà compilées.
@@ -44,6 +45,10 @@ Vérifications faites le 23/12/2026.
 Phrase à coller à l'étape 4 :
 
 > J'ai parlé à Karim Saidi, directeur commercial de Atlas Telecom, pour un projet IA CRM, à relancer vendredi.
+
+À la voix, avec NAIA : cliquer **Parler**, attendre « Parle maintenant », vérifier que la barre **Micro** bouge,
+puis demander « Quelle est l'opportunité qui a été perdue ? ». Se taire 2 secondes, ou cliquer **Terminer**.
+Garder 3 questions par minute au maximum, et 30 questions orales par jour.
 
 ### À éviter
 

@@ -65,13 +65,13 @@ export async function POST(request: Request) {
   groqForm.append("file", audio, getAudioFileName(audio.type));
   groqForm.append(
     "model",
-    process.env.GROQ_WHISPER_MODEL ?? "whisper-large-v3-turbo",
+    process.env.GROQ_WHISPER_MODEL ?? "whisper-large-v3",
   );
   const language = getTranscriptionLanguage();
   if (language) groqForm.append("language", language);
   groqForm.append(
     "prompt",
-    "Commande vocale business pour Qarizmi OS. Transcris exactement ce qui est dit et conserve la langue, les termes CRM, les noms, les dates et les heures.",
+    "Question posée à NAIA, l'assistante de Qarizmi, sur le CRM : leads, clients, opportunités gagnées ou perdues, relances, pipeline.",
   );
   groqForm.append("response_format", "json");
   groqForm.append("temperature", "0");
@@ -89,13 +89,28 @@ export async function POST(request: Request) {
     if (!groqResponse.ok) return transcriptionError("groq-error", 502);
 
     const payload = (await groqResponse.json()) as { text?: unknown };
-    return Response.json({
-      mode: "groq",
-      transcript: typeof payload.text === "string" ? payload.text.trim() : "",
-    });
+    const transcript =
+      typeof payload.text === "string" ? payload.text.trim() : "";
+    if (isSilenceHallucination(transcript)) {
+      return Response.json({ mode: "no-speech", transcript: "" });
+    }
+    return Response.json({ mode: "groq", transcript });
   } catch {
     return transcriptionError("transcription-error", 502);
   }
+}
+
+/** Whisper invents these sentences when a recording has no speech. */
+function isSilenceHallucination(transcript: string) {
+  const text = transcript
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+  return (
+    !text ||
+    /^(merci|merci beaucoup|thank you|au revoir)$/.test(text) ||
+    /^(sous titr|merci d avoir regardé)/.test(text)
+  );
 }
 
 function transcriptionError(mode: string, status: number) {

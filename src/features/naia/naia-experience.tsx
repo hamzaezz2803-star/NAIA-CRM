@@ -54,6 +54,7 @@ import {
 import {
   describeMicrophoneError,
   createVoiceSilenceDetector,
+  VOICE_MICROPHONE_CONSTRAINTS,
   playElevenLabsVoice,
   primeVoicePlayback,
   type VoicePlaybackHandle,
@@ -424,7 +425,9 @@ export function NaiaExperience({
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia(
+        VOICE_MICROPHONE_CONSTRAINTS,
+      );
       const mimeType = getPreferredAudioMimeType();
       const recorder = new MediaRecorder(
         stream,

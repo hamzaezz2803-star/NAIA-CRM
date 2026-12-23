@@ -25,6 +25,7 @@ import { formatNaiaPageContextLabel } from "./page-context";
 import {
   describeMicrophoneError,
   createVoiceSilenceDetector,
+  VOICE_MICROPHONE_CONSTRAINTS,
   playElevenLabsVoice,
   primeVoicePlayback,
   type VoicePlaybackHandle,
@@ -606,7 +607,9 @@ export function NaiaFloatingAssistant() {
 
   const startMediaRecorderControl = async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia(
+        VOICE_MICROPHONE_CONSTRAINTS,
+      );
       const mimeType = getPreferredAudioMimeType();
       const recorder = new MediaRecorder(
         stream,
@@ -694,6 +697,12 @@ export function NaiaFloatingAssistant() {
             "Groq Whisper n'est pas configur\u00e9. J'active la voix navigateur.",
           );
           startBrowserSpeechControl();
+          return;
+        }
+
+        if (payload.mode === "no-speech") {
+          setTranscript("");
+          setNotice("Je n'ai pas entendu ta voix. Rapproche-toi du micro.");
           return;
         }
 

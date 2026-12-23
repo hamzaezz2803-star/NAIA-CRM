@@ -90,13 +90,13 @@ function createRingTexture() {
     const center = FACE_SIZE / 2;
     const gradient = context.createConicGradient(0, center, center);
     [
-      "#ff3d8b",
-      "#ff5a5f",
-      "#ff8a3d",
-      "#ffb347",
-      "#ff8a3d",
-      "#ff5a5f",
-      "#ff3d8b",
+      "#1d4f86",
+      "#2f74b5",
+      "#c9a84c",
+      "#ecc665",
+      "#c9a84c",
+      "#2f74b5",
+      "#1d4f86",
     ].forEach((color, index, colors) =>
       gradient.addColorStop(index / (colors.length - 1), color),
     );
@@ -232,7 +232,7 @@ export function createNaiaRobot(
   const rim = new THREE.DirectionalLight("#fff0e6", 1.2);
   rim.position.set(4, 2, -4);
   scene.add(rim);
-  const fill = new THREE.PointLight("#ff9a6a", 2.2, 6);
+  const fill = new THREE.PointLight("#f0cf86", 2.2, 6);
   fill.position.set(-3.2, 1.2, 0.6);
   scene.add(fill);
 
@@ -247,16 +247,16 @@ export function createNaiaRobot(
   shellLight.color.set("#f8f6f2");
   shellLight.roughness = 0.34;
   const joint = new THREE.MeshStandardMaterial({
-    color: "#1b1b1f",
+    color: "#17304a",
     metalness: 0.3,
     roughness: 0.55,
   });
   const deep = new THREE.MeshStandardMaterial({
-    color: "#0f0f12",
+    color: "#0d1f30",
     roughness: 0.6,
   });
   const pedestalMaterial = new THREE.MeshStandardMaterial({
-    color: "#2a2928",
+    color: "#1a3550",
     roughness: 0.9,
   });
   const ringTexture = createRingTexture();
@@ -280,7 +280,7 @@ export function createNaiaRobot(
   const screenMaterial = new THREE.MeshPhysicalMaterial({
     clearcoat: 1,
     clearcoatRoughness: 0.08,
-    color: "#050506",
+    color: "#04101c",
     emissive: "#ffffff",
     emissiveIntensity: 1.6,
     emissiveMap: faceTexture,
@@ -374,7 +374,7 @@ export function createNaiaRobot(
   const torso = group(robot, 0, 0.12);
   add(torso, box(1.22, 1.12, 0.92, 0.24), shell);
   add(torso, box(1.02, 0.2, 0.8, 0.09), shellLight, 0, 0.5, 0.03);
-  const leds = ["#ff8a3d", "#ff5a5f", "#ff3d8b"].map((color, index) => {
+  const leds = ["#e0b750", "#5b9bd5", "#2f74b5"].map((color, index) => {
     const material = new THREE.MeshStandardMaterial({
       color,
       emissive: color,

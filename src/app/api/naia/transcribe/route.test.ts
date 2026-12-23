@@ -96,6 +96,22 @@ describe("NAIA transcription route", () => {
     expect(mocks.fetchExternalAi).not.toHaveBeenCalled();
   });
 
+  it.each([" Merci.", " ...", "Sous-titrage Société Radio-Canada"])(
+    "reports silence instead of the invented sentence %s",
+    async (text) => {
+      mocks.fetchExternalAi.mockResolvedValue(Response.json({ text }));
+
+      const response = await POST(
+        await audioRequest(new Blob(["audio"], { type: "audio/webm" })),
+      );
+
+      expect(await response.json()).toEqual({
+        mode: "no-speech",
+        transcript: "",
+      });
+    },
+  );
+
   it("transcribes bounded allowlisted audio with one mocked provider call", async () => {
     const response = await POST(
       await audioRequest(new Blob(["audio"], { type: "audio/webm" })),

@@ -18,6 +18,8 @@ import type { NaiaActionDraft, NaiaOrchestrationResult } from "./orchestrator";
 import {
   describeMicrophoneError,
   createVoiceSilenceDetector,
+  getSearchPhrase,
+  VOICE_MICROPHONE_CONSTRAINTS,
   playElevenLabsVoice,
   primeVoicePlayback,
   VOICE_RECORDING_MAX_MS,
@@ -148,6 +150,7 @@ export function NaiaCommandCenter() {
   const [selectedRailId, setSelectedRailId] = useState<NaiaAgentId>("naia");
   const [isVoiceOn, setIsVoiceOn] = useState(true);
   const [isTranscribing, setIsTranscribing] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
   // The voice toggle only exists on the home screen.
   const shouldSpeak = isVoiceOn || screen === "cockpit";
 
@@ -311,11 +314,11 @@ export function NaiaCommandCenter() {
       })
     ) {
       welcomeTriggeredRef.current = true;
-      const greetingText = `Bienvenue ${userName} ! Je suis NAIA, votre assistante. Comment puis-je vous aider aujourd'hui ?`;
+      const greetingText = `Bonjour ${userName} ! C'est NAIA. On commence par quoi ?`;
 
       // Try speaking immediately (may be blocked by browser autoplay policy).
       const timer = setTimeout(() => {
-        speakText(greetingText);
+        if (!greetingPlayedRef.current) speakText(greetingText);
       }, 1000);
 
       // Autoplay blocker bypass: on the very first user interaction, replay
@@ -337,6 +340,24 @@ export function NaiaCommandCenter() {
     }
   }, [isProfileLoaded, userName, selectedVoiceId, speakText]);
 
+  /** Says "I'm looking" so the search is never a silence; short if muted. */
+  const announceSearch = (question: string, speak?: boolean) =>
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, speak ? 2500 : 700);
+      if (!speak) return;
+      speechAudioRef.current?.pause();
+      speechAudioRef.current = playElevenLabsVoice({
+        onBlocked: () => undefined,
+        onEnded: () => {
+          setIsSpeaking(false);
+          resolve();
+        },
+        onStarted: () => setIsSpeaking(true),
+        text: getSearchPhrase(question),
+        voiceId: selectedVoiceId,
+      });
+    });
+
   const runCommand = async (
     nextCommand = command,
     options: { speak?: boolean } = {},
@@ -348,6 +369,8 @@ export function NaiaCommandCenter() {
     setIsRunning(true);
     setNotice("");
     setTranscript(cleanCommand);
+    greetingPlayedRef.current = true;
+    const announcement = announceSearch(cleanCommand, options.speak);
 
     try {
       const response = await fetch("/api/naia/orchestrate", {
@@ -364,6 +387,7 @@ export function NaiaCommandCenter() {
         throw new Error(payload.error ?? "NAIA orchestration failed");
       }
 
+      await announcement;
       setResult(payload);
       conversationRef.current = [
         ...conversationRef.current,
@@ -471,6 +495,8 @@ export function NaiaCommandCenter() {
   };
 
   const startVoiceControl = () => {
+    // The greeting must not talk over the user's recording.
+    greetingPlayedRef.current = true;
     primeVoicePlayback();
     if (canRecordAudio && !forceBrowserSpeech) {
       void startMediaRecorderControl();
@@ -597,7 +623,9 @@ export function NaiaCommandCenter() {
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia(
+        VOICE_MICROPHONE_CONSTRAINTS,
+      );
       const mimeType = getPreferredAudioMimeType();
       const recorder = new MediaRecorder(
         stream,
@@ -637,7 +665,7 @@ export function NaiaCommandCenter() {
         );
       };
       setTranscript("");
-      setNotice("Parle naturellement. NAIA transcrira après un silence.");
+      setNotice("Parle maintenant, je t'écoute.");
       setIsListening(true);
       recorder.start();
       silenceDetectorRef.current = createVoiceSilenceDetector({
@@ -650,8 +678,17 @@ export function NaiaCommandCenter() {
             recorder.stop();
           }
         },
+        onLevel: (level) =>
+          // 21 steps only, to avoid a render for every audio frame.
+          setMicLevel(Math.min(20, Math.round(Math.sqrt(level) * 60)) / 20),
+        onNoSpeech: () => {
+          const microphone = stream.getAudioTracks()[0]?.label;
+          setNotice(
+            `Je n'entends rien. Parle plus près du micro${microphone ? ` « ${microphone} »` : ""} ou vérifie qu'il n'est pas coupé.`,
+          );
+        },
         onSpeechStart: () => {
-          setNotice("Je t'écoute. Termine ta phrase naturellement.");
+          setNotice("Je t'entends bien. Termine ta phrase.");
         },
         stream,
       });
@@ -699,6 +736,13 @@ export function NaiaCommandCenter() {
           );
           setForceBrowserSpeech(true);
           startBrowserSpeechControl();
+          return;
+        }
+
+        if (payload.mode === "no-speech") {
+          setNotice(
+            "Je n'ai pas entendu ta voix. Rapproche-toi du micro et réessaie.",
+          );
           return;
         }
 
@@ -929,7 +973,9 @@ export function NaiaCommandCenter() {
           answer={result?.response ?? ""}
           command={command}
           isListening={isListening}
-          isRunning={isRunning || isTranscribing}
+          isRunning={isRunning}
+          isTranscribing={isTranscribing}
+          micLevel={micLevel}
           isSpeaking={isSpeaking}
           isVoiceOn={isVoiceOn}
           notice={notice}

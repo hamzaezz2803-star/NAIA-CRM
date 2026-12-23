@@ -377,6 +377,29 @@ describe("NAIA orchestrator", () => {
     expect(result.response).toContain("Meeting fixé: 1");
   });
 
+  it.each([
+    "Quelle est l'opportunité qui a été perdue ?",
+    "Qu'est-ce qui est l'opportunité qui a été perdue ?",
+    "Quels leads on a perdus ?",
+  ])("answers the lost opportunity question: %s", (command) => {
+    const lostLead = {
+      ...crmPipelineLeads[0],
+      companyName: "Cèdre Mobilier",
+      status: "dead-end" as const,
+      topic: "Site de vente en ligne",
+    };
+    const result = orchestrateNaiaCommand({
+      command,
+      crmLeads: [...crmPipelineLeads.slice(1), lostLead],
+    });
+
+    expect(result.agent.id).toBe("crm");
+    expect(result.actions).toHaveLength(0);
+    expect(result.response).toContain(
+      "Une seule opportunité a été perdue : Cèdre Mobilier, pour Site de vente en ligne.",
+    );
+  });
+
   it("answers CRM read questions from the filtered visible pipeline", () => {
     const result = orchestrateNaiaCommand({
       command: "combien de leads sont visibles dans la pipe ?",

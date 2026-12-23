@@ -1,14 +1,31 @@
 export const VOICE_RECORDING_MAX_MS = 45000;
 export const VOICE_SILENCE_STOP_MS = 2200;
-export const VOICE_MIN_RECORDING_MS = 700;
-export const VOICE_SPEECH_START_THRESHOLD = 0.018;
-export const VOICE_SILENCE_THRESHOLD = 0.012;
+// A mouse click lasts about 50 ms: only a longer sound counts as speech.
+export const VOICE_SPEECH_MIN_MS = 180;
+export const VOICE_SPEECH_GAP_MS = 150;
+export const VOICE_NO_SPEECH_WARNING_MS = 6000;
+// Speech is measured against the room noise, so a soft voice is heard too.
+export const VOICE_SPEECH_MIN_LEVEL = 0.004;
+export const VOICE_SPEECH_NOISE_RATIO = 2.5;
+export const VOICE_MAX_NOISE_FLOOR = 0.012;
+export const VOICE_MICROPHONE_CONSTRAINTS: MediaStreamConstraints = {
+  audio: {
+    autoGainControl: true,
+    channelCount: 1,
+    echoCancellation: true,
+    noiseSuppression: true,
+  },
+};
 export const VOICE_TEXT_MAX_LENGTH = 1200;
 // Shared speech speed for both ElevenLabs playback (audio.playbackRate) and
 // the browser speechSynthesis fallback (utterance.rate).
-export const VOICE_PLAYBACK_RATE = 1.25;
+export const VOICE_PLAYBACK_RATE = 1;
+
+type SpokenLanguage = "ar" | "de" | "en" | "es" | "fr" | "it";
 
 type VoiceSilenceDetectorOptions = {
+  onLevel?: (level: number) => void;
+  onNoSpeech?: () => void;
   onSilence: () => void;
   onSpeechStart?: () => void;
   stream: MediaStream;
@@ -44,7 +61,63 @@ export type VoicePlaybackHandle = {
   pause: () => void;
 };
 
+/**
+ * Follows the sound level and tells when the user starts and stops talking.
+ * Pure (time and level come in as arguments) so it can be tested.
+ */
+export function createSpeechTracker(startedAt: number) {
+  let noiseFloor = VOICE_MAX_NOISE_FLOOR;
+  let lastLoudAt = 0;
+  let lastSpeechAt = 0;
+  let loudSince = 0;
+  let previousAt = startedAt;
+  let hasSpoken = false;
+  let hasWarned = false;
+
+  return (level: number, now: number) => {
+    // Falls at once with the noise, rises slowly so speech barely moves it.
+    const rise = Math.min(1, (now - previousAt) / 10_000);
+    noiseFloor = Math.min(
+      VOICE_MAX_NOISE_FLOOR,
+      level < noiseFloor
+        ? Math.max(level, 0)
+        : noiseFloor + (level - noiseFloor) * rise,
+    );
+    previousAt = now;
+
+    const threshold = Math.max(
+      VOICE_SPEECH_MIN_LEVEL,
+      noiseFloor * VOICE_SPEECH_NOISE_RATIO,
+    );
+    if (level >= threshold) {
+      if (!loudSince || now - lastLoudAt > VOICE_SPEECH_GAP_MS) loudSince = now;
+      lastLoudAt = now;
+      if (now - loudSince >= VOICE_SPEECH_MIN_MS) {
+        lastSpeechAt = now;
+        if (!hasSpoken) {
+          hasSpoken = true;
+          return "speech-start" as const;
+        }
+      }
+    }
+    if (hasSpoken && now - lastSpeechAt >= VOICE_SILENCE_STOP_MS) {
+      return "speech-end" as const;
+    }
+    if (
+      !hasSpoken &&
+      !hasWarned &&
+      now - startedAt >= VOICE_NO_SPEECH_WARNING_MS
+    ) {
+      hasWarned = true;
+      return "no-speech" as const;
+    }
+    return null;
+  };
+}
+
 export function createVoiceSilenceDetector({
+  onLevel,
+  onNoSpeech,
   onSilence,
   onSpeechStart,
   stream,
@@ -65,36 +138,24 @@ export function createVoiceSilenceDetector({
   const analyser = audioContext.createAnalyser();
   const source = audioContext.createMediaStreamSource(stream);
   analyser.fftSize = 1024;
-  const samples = new Uint8Array(analyser.fftSize);
-  const startedAt = Date.now();
+  const samples = new Float32Array(analyser.fftSize);
+  const trackSpeech = createSpeechTracker(Date.now());
   let animationFrameId = 0;
-  let hasDetectedSpeech = false;
   let isStopped = false;
-  let lastSpeechAt = startedAt;
 
   source.connect(analyser);
 
   const tick = () => {
     if (isStopped) return;
 
-    analyser.getByteTimeDomainData(samples);
+    analyser.getFloatTimeDomainData(samples);
     const level = getRmsLevel(samples);
-    const now = Date.now();
+    onLevel?.(level);
 
-    if (level >= VOICE_SPEECH_START_THRESHOLD) {
-      if (!hasDetectedSpeech) {
-        hasDetectedSpeech = true;
-        onSpeechStart?.();
-      }
-      lastSpeechAt = now;
-    }
-
-    if (
-      hasDetectedSpeech &&
-      now - startedAt >= VOICE_MIN_RECORDING_MS &&
-      now - lastSpeechAt >= VOICE_SILENCE_STOP_MS &&
-      level <= VOICE_SILENCE_THRESHOLD
-    ) {
+    const event = trackSpeech(level, Date.now());
+    if (event === "speech-start") onSpeechStart?.();
+    if (event === "no-speech") onNoSpeech?.();
+    if (event === "speech-end") {
       onSilence();
       return;
     }
@@ -118,15 +179,129 @@ export function createVoiceSilenceDetector({
   };
 }
 
-function getRmsLevel(samples: Uint8Array) {
+function getRmsLevel(samples: Float32Array) {
   let sum = 0;
 
   for (const sample of samples) {
-    const centeredSample = (sample - 128) / 128;
-    sum += centeredSample * centeredSample;
+    sum += sample * sample;
   }
 
   return Math.sqrt(sum / samples.length);
+}
+
+const SPOKEN_LOCALES: Record<SpokenLanguage, string> = {
+  ar: "ar-MA",
+  de: "de-DE",
+  en: "en-US",
+  es: "es-ES",
+  fr: "fr-FR",
+  it: "it-IT",
+};
+
+const COMMON_WORDS: [SpokenLanguage, RegExp][] = [
+  ["en", /\b(the|and|you|your|is|are|of|with|this|for)\b/g],
+  ["es", /\b(el|los|las|y|que|para|con|una|está|tus)\b/g],
+  ["de", /\b(der|die|das|und|ist|nicht|mit|sie|für|ein)\b/g],
+  ["it", /\b(il|gli|che|per|con|sono|della|una|è|di)\b/g],
+  ["fr", /\b(le|les|des|et|est|vous|pour|avec|une|je)\b/g],
+];
+
+/** Language of an answer; French unless another language clearly wins. */
+export function detectSpokenLanguage(text: string): SpokenLanguage {
+  if (/[\u0600-\u06ff]/.test(text)) return "ar";
+
+  const lowerText = text.toLowerCase();
+  const scores = COMMON_WORDS.map(
+    ([language, words]) =>
+      [language, lowerText.match(words)?.length ?? 0] as const,
+  );
+  const frenchScore = scores.find(([language]) => language === "fr")![1];
+  const best = scores.reduce((a, b) => (b[1] > a[1] ? b : a));
+  return best[1] > frenchScore && best[1] >= 2 ? best[0] : "fr";
+}
+
+/** Removes what a voice reads badly: markdown, emojis, abbreviated amounts. */
+export function toSpokenText(text: string) {
+  const cleanText = text
+    .replace(/(\d)\ufe0f?\u20e3/g, "$1.")
+    .replace(/\p{Extended_Pictographic}|\ufe0f|\u200d/gu, "")
+    .replace(/[*_#`]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (detectSpokenLanguage(cleanText) !== "fr") return cleanText;
+
+  return cleanText
+    .replace(/(\d)\s?k\s?MAD\b/gi, "$1 mille dirhams")
+    .replace(/\bMAD\b/g, "dirhams");
+}
+
+const SEARCH_PHRASES: Record<SpokenLanguage, string[]> = {
+  ar: ["لحظة، أبحث لك."],
+  de: ["Einen Moment, ich schaue nach."],
+  en: ["One moment, let me check."],
+  es: ["Un momento, lo busco."],
+  fr: [
+    "D'accord, je regarde ça.",
+    "Une seconde, je cherche.",
+    "Je vérifie tout de suite.",
+  ],
+  it: ["Un attimo, controllo."],
+};
+let searchPhraseIndex = 0;
+
+/** Short sentence said while the answer is being prepared. */
+export function getSearchPhrase(question: string) {
+  const phrases = SEARCH_PHRASES[detectSpokenLanguage(question)];
+  return phrases[searchPhraseIndex++ % phrases.length];
+}
+
+const isNaturalVoice = (voice: SpeechSynthesisVoice) =>
+  /natural|neural/i.test(voice.name);
+
+// Recorded by native speakers of their language: no foreign accent.
+const isNativeVoice = (voice: SpeechSynthesisVoice) =>
+  isNaturalVoice(voice) || /google/i.test(voice.name);
+
+/**
+ * Best native voice of the browser for a language. Edge ships neural
+ * "Natural" voices; Chrome has "Google" ones; Windows voices come last.
+ */
+export function pickBrowserVoice(
+  voices: SpeechSynthesisVoice[],
+  language: SpokenLanguage,
+) {
+  const locale = SPOKEN_LOCALES[language];
+  const score = (voice: SpeechSynthesisVoice) =>
+    (isNaturalVoice(voice) ? 8 : 0) +
+    (voice.lang.replace("_", "-") === locale ? 4 : 0) +
+    (/denise/i.test(voice.name) ? 2 : 0) +
+    (/google/i.test(voice.name) ? 1 : 0);
+
+  return (
+    voices
+      .filter((voice) => voice.lang.toLowerCase().startsWith(language))
+      .sort((a, b) => score(b) - score(a))[0] ?? null
+  );
+}
+
+/** Browsers load their voices asynchronously: wait briefly the first time. */
+async function loadBrowserVoices(): Promise<SpeechSynthesisVoice[]> {
+  const synthesis = window.speechSynthesis;
+  const voices = synthesis.getVoices();
+  if (voices.length) return voices;
+
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 1000);
+    synthesis.addEventListener(
+      "voiceschanged",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+  return synthesis.getVoices();
 }
 
 /**
@@ -199,7 +374,7 @@ export function playElevenLabsVoice({
   onBlocked,
   onEnded,
   onStarted,
-  text,
+  text: rawText,
 }: {
   onBlocked: (message: string) => void;
   onEnded: () => void;
@@ -212,6 +387,8 @@ export function playElevenLabsVoice({
   let isCancelled = false;
   let hasEnded = false;
   let hasStarted = false;
+  const text = toSpokenText(rawText);
+  const language = detectSpokenLanguage(text);
 
   const cleanup = () => {
     if (objectUrl) {
@@ -266,25 +443,46 @@ export function playElevenLabsVoice({
     }
 
     onBlocked(`${message} Lecture via la voix du navigateur.`);
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = "fr-FR";
-    utterance.rate = VOICE_PLAYBACK_RATE;
-    utterance.pitch = 1;
-    utterance.volume = 1;
-    utterance.onstart = start;
-    utterance.onend = finish;
-    utterance.onerror = () => {
-      // Cancelling the fallback (handle.pause) also fires onerror; a real
-      // synthesis failure only matters while this playback is still live.
-      if (isCancelled || hasEnded) return;
+    speakWithBrowser(
+      pickBrowserVoice(window.speechSynthesis.getVoices?.() ?? [], language),
+      () => {
+        onBlocked(
+          `${getBrowserName()} a bloque la lecture audio. Clique sur Audio ou Parler pour relancer.`,
+        );
+        finish();
+      },
+    );
+  };
 
-      onBlocked(
-        `${getBrowserName()} a bloque la lecture audio. Clique sur Audio ou Parler pour relancer.`,
-      );
-      finish();
-    };
-    window.speechSynthesis.speak(utterance);
+  const speakWithBrowser = (
+    voice: SpeechSynthesisVoice | null,
+    onFailed: () => void,
+  ) => {
+    window.speechSynthesis.cancel();
+    let hasFailed = false;
+    // One utterance per sentence: natural pauses, and Chrome cuts off its
+    // online voices after about 15 seconds in a single utterance.
+    const sentences = text.split(/(?<=[.!?])\s+(?=\p{Lu})/u);
+    sentences.forEach((sentence, index) => {
+      const utterance = new SpeechSynthesisUtterance(sentence);
+      utterance.lang = voice?.lang ?? SPOKEN_LOCALES[language];
+      if (voice) utterance.voice = voice;
+      utterance.rate = VOICE_PLAYBACK_RATE;
+      utterance.pitch = 1;
+      utterance.volume = 1;
+      utterance.onstart = start;
+      if (index === sentences.length - 1) utterance.onend = finish;
+      utterance.onerror = () => {
+        // Cancelling the fallback (handle.pause) also fires onerror; a real
+        // synthesis failure only matters while this playback is still live.
+        if (isCancelled || hasEnded || hasFailed) return;
+
+        hasFailed = true;
+        window.speechSynthesis.cancel();
+        onFailed();
+      };
+      window.speechSynthesis.speak(utterance);
+    });
   };
 
   const playAudioBlob = async (blob: Blob) => {
@@ -317,38 +515,57 @@ export function playElevenLabsVoice({
   window.__naiaCurrentAudio?.pause();
   window.__naiaCurrentAudio = handle;
 
-  void fetch("/api/naia/voice", {
-    body: JSON.stringify({
-      text: text.replace(/\s+/g, " ").slice(0, VOICE_TEXT_MAX_LENGTH),
-    }),
-    cache: "no-store",
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-    method: "POST",
-  })
-    .then(async (response) => {
-      if (isCancelled) return;
-
-      const contentType = response.headers.get("content-type") ?? "";
-      if (response.ok && contentType.startsWith("audio/")) {
-        await playAudioBlob(await response.blob());
-        return;
-      }
-
-      let payload: BrowserVoicePayload = {};
-      if (contentType.includes("application/json")) {
-        payload = (await response
-          .json()
-          .catch(() => ({}))) as BrowserVoicePayload;
-      }
-
-      fallbackToBrowserVoice(getVoiceFallbackMessage(payload, response.status));
+  const requestElevenLabs = () =>
+    fetch("/api/naia/voice", {
+      body: JSON.stringify({
+        text: text.slice(0, VOICE_TEXT_MAX_LENGTH),
+      }),
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      method: "POST",
     })
-    .catch(() => {
-      fallbackToBrowserVoice(
-        "ElevenLabs est indisponible ou non configure sur cet environnement.",
-      );
+      .then(async (response) => {
+        if (isCancelled) return;
+
+        const contentType = response.headers.get("content-type") ?? "";
+        if (response.ok && contentType.startsWith("audio/")) {
+          await playAudioBlob(await response.blob());
+          return;
+        }
+
+        let payload: BrowserVoicePayload = {};
+        if (contentType.includes("application/json")) {
+          payload = (await response
+            .json()
+            .catch(() => ({}))) as BrowserVoicePayload;
+        }
+
+        fallbackToBrowserVoice(
+          getVoiceFallbackMessage(payload, response.status),
+        );
+      })
+      .catch(() => {
+        fallbackToBrowserVoice(
+          "ElevenLabs est indisponible ou non configure sur cet environnement.",
+        );
+      });
+
+  // A native browser voice (Edge, Chrome) has no foreign accent, unlike the ElevenLabs voices
+  // available on the free plan, so it comes first when the browser has one.
+  if (typeof window.speechSynthesis?.getVoices === "function") {
+    void loadBrowserVoices().then((voices) => {
+      if (isCancelled) return;
+      const voice = pickBrowserVoice(voices, language);
+      if (voice && isNativeVoice(voice)) {
+        speakWithBrowser(voice, () => void requestElevenLabs());
+      } else {
+        void requestElevenLabs();
+      }
     });
+  } else {
+    void requestElevenLabs();
+  }
 
   return handle;
 }

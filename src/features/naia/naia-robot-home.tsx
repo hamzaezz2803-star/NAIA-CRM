@@ -184,15 +184,51 @@ function TypedAnswer({
   );
 }
 
+const searchSteps = [
+  "Je cherche dans tes données",
+  "J'analyse ce que j'ai trouvé",
+  "Je prépare ma réponse",
+];
+
+/** Shows that NAIA is working, step by step, until the answer arrives. */
+function SearchProgress({ steps }: { steps: string[] }) {
+  const [stepIndex, setStepIndex] = useState(0);
+
+  useEffect(() => {
+    const timer = setInterval(
+      () => setStepIndex((index) => Math.min(index + 1, steps.length - 1)),
+      1100,
+    );
+    return () => clearInterval(timer);
+  }, [steps]);
+
+  return (
+    <div className="nr-search">
+      <small>NAIA</small>
+      <p role="status">
+        {steps[stepIndex]}
+        <span aria-hidden="true" className="nr-dots">
+          <i />
+          <i />
+          <i />
+        </span>
+      </p>
+      <div aria-hidden="true" className="nr-search-bar" />
+    </div>
+  );
+}
+
 export function NaiaRobotHome({
   activeAgentId,
   actions,
   answer,
   command,
   isListening,
-  isRunning,
+  isRunning: isSearching,
   isSpeaking,
+  isTranscribing,
   isVoiceOn,
+  micLevel,
   notice,
   onAgentClick,
   onChangeCommand,
@@ -213,7 +249,9 @@ export function NaiaRobotHome({
   isListening: boolean;
   isRunning: boolean;
   isSpeaking: boolean;
+  isTranscribing: boolean;
   isVoiceOn: boolean;
+  micLevel: number;
   notice: string;
   onAgentClick: (id: NaiaAgentId) => void;
   onChangeCommand: (value: string) => void;
@@ -228,6 +266,7 @@ export function NaiaRobotHome({
   userName: string;
 }) {
   const [isTyping, setIsTyping] = useState(false);
+  const isRunning = isSearching || isTranscribing;
   const mood: NaiaRobotMood = isListening
     ? "listening"
     : isRunning
@@ -235,7 +274,7 @@ export function NaiaRobotHome({
       : isSpeaking || isTyping
         ? "speaking"
         : "idle";
-  const hasConversation = Boolean(question || answer);
+  const hasConversation = Boolean(question || answer || isRunning);
 
   const submit = () => {
     if (command.trim() && !isRunning) onRunCommand(command);
@@ -259,9 +298,9 @@ export function NaiaRobotHome({
           <svg aria-hidden="true" height="27" viewBox="0 0 27 27" width="27">
             <defs>
               <linearGradient id="nr-logo-gradient" x1="0" x2="1" y1="0" y2="1">
-                <stop stopColor="#ffb347" />
-                <stop offset=".5" stopColor="#ff5a5f" />
-                <stop offset="1" stopColor="#ff3d8b" />
+                <stop stopColor="#e6cb86" />
+                <stop offset=".5" stopColor="#c9a84c" />
+                <stop offset="1" stopColor="#5b9bd5" />
               </linearGradient>
             </defs>
             <path
@@ -271,8 +310,8 @@ export function NaiaRobotHome({
               strokeLinecap="round"
               strokeWidth="3"
             />
-            <circle cx="10.5" cy="13.5" fill="#141414" r="1.9" />
-            <circle cx="16.5" cy="13.5" fill="#141414" r="1.9" />
+            <circle cx="10.5" cy="13.5" fill="#ffffff" r="1.9" />
+            <circle cx="16.5" cy="13.5" fill="#ffffff" r="1.9" />
           </svg>
           NAIA
         </div>
@@ -356,6 +395,14 @@ export function NaiaRobotHome({
             </button>
           </div>
         </form>
+        {isListening ? (
+          <div aria-hidden="true" className="nr-meter">
+            <span>Micro</span>
+            <i>
+              <b style={{ transform: `scaleX(${micLevel})` }} />
+            </i>
+          </div>
+        ) : null}
         {notice ? (
           <p className="nr-notice" role="status">
             {notice}
@@ -373,11 +420,14 @@ export function NaiaRobotHome({
               </div>
             ) : null}
             {isRunning ? (
-              <div aria-hidden="true" className="nr-dots">
-                <i />
-                <i />
-                <i />
-              </div>
+              <SearchProgress
+                key={isTranscribing && !isSearching ? "voice" : "search"}
+                steps={
+                  isTranscribing && !isSearching
+                    ? ["Je transcris ce que tu as dit"]
+                    : searchSteps
+                }
+              />
             ) : answer && !isListening ? (
               <div className="nr-reply">
                 <small>NAIA</small>
@@ -418,49 +468,49 @@ export function NaiaRobotHome({
 }
 
 const styles = `
-.nr-shell{--col:5%;--ink:#141414;--dim:rgba(20,20,20,.62);--line:rgba(20,20,20,.09);--paper:#efece6;
-  --brand:conic-gradient(from 200deg,#ffb347,#ff8a3d 18%,#ff5a5f 34%,#ff3d8b 50%,#ff5a5f 66%,#ff8a3d 82%,#ffb347);
+.nr-shell{--col:5%;--ink:#14293c;--dim:#5c6b7a;--line:rgba(20,41,60,.12);--paper:#f6f3ec;--gold:#b08d4f;--gold-light:#d4b978;--blue:#2f74b5;
+  --brand:linear-gradient(90deg,#d4b978,#b08d4f,#2f74b5);
   --mono:var(--font-geist-mono),ui-monospace,Menlo,monospace;
   position:relative;height:100dvh;min-height:620px;overflow:hidden;background:var(--paper);color:var(--ink);
   font-family:var(--font-geist-sans),"Helvetica Neue",Arial,sans-serif}
 .nr-shell button{cursor:pointer;font:inherit;color:inherit}
 .nr-shell button:disabled{cursor:not-allowed;opacity:.4}
-.nr-shell button:focus-visible{outline:2px solid #ff5a5f;outline-offset:2px}
+.nr-shell button:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 .nr-shell small{display:block;font:500 11px/1.45 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--dim)}
 .nr-guide{position:absolute;top:0;bottom:0;width:1px;background:var(--line);pointer-events:none}
 .nr-stage{position:absolute;inset:0}
 .nr-stage canvas{display:block;width:100%;height:100%;cursor:pointer}
 .nr-status{position:absolute;left:50%;bottom:26px;transform:translateX(-50%);display:flex;align-items:center;gap:8px;
-  padding:7px 14px;border:1px solid rgba(20,20,20,.16);border-radius:99px;background:rgba(239,236,230,.94);
+  padding:7px 14px;border:1px solid rgba(20,41,60,.16);border-radius:99px;background:rgba(246,243,236,.94);
   font:500 11px/1 var(--mono);letter-spacing:.05em;text-transform:uppercase;white-space:nowrap;pointer-events:none}
-.nr-status i{width:7px;height:7px;border-radius:50%;background:#8b867d}
-.nr-stage:not([data-mood=idle]) .nr-status i{background:#ff5a5f;animation:nrPulse 1s ease-in-out infinite}
+.nr-status i{width:7px;height:7px;border-radius:50%;background:#8a9aad}
+.nr-stage:not([data-mood=idle]) .nr-status i{background:var(--gold);animation:nrPulse 1s ease-in-out infinite}
 .nr-fallback{position:absolute;left:50%;top:50%;width:210px;height:200px;transform:translate(-50%,-50%);display:flex;
   align-items:center;justify-content:center;gap:40px;border:20px solid transparent;border-radius:46px;
-  background:linear-gradient(#0a0a0c,#0a0a0c) padding-box,var(--brand) border-box}
+  background:linear-gradient(#04101c,#04101c) padding-box,var(--brand) border-box}
 .nr-fallback span{width:26px;height:34px;border-radius:50%;background:#fff;box-shadow:0 0 16px #fff;animation:nrBlink 4s infinite}
 .nr-nav{position:absolute;inset:0 0 auto;height:52px;display:flex;align-items:center;gap:22px;padding:0 var(--col);
-  background:rgba(239,236,230,.86);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+  background:#14293c;color:#fff;border-bottom:2px solid var(--gold)}
 .nr-logo{display:flex;align-items:center;gap:10px;margin-right:auto;font-size:18px;font-weight:500}
 .nr-link{padding:8px 0;border:0;background:none;font:500 11px/1 var(--mono)!important;letter-spacing:.05em;text-transform:uppercase}
-.nr-link:hover{color:#c2383f}
+.nr-link:hover{color:var(--gold-light)}
 .nr-button{height:32px;padding:0 16px;border:1.5px solid transparent;
-  background:linear-gradient(var(--paper),var(--paper)) padding-box,var(--brand) border-box;
+  background:var(--gold-light);color:#14293c!important;
   font:500 11px/1 var(--mono)!important;letter-spacing:.05em;text-transform:uppercase}
-.nr-button:hover{background:var(--ink);color:var(--paper)}
+.nr-button:hover{background:#fff}
 .nr-agents{position:absolute;top:52px;left:var(--col);right:var(--col);height:56px;display:flex;overflow-x:auto;
-  background:rgba(239,236,230,.7);border-bottom:1px solid var(--line);scrollbar-width:none}
+  background:rgba(246,243,236,.7);border-bottom:1px solid var(--line);scrollbar-width:none}
 .nr-agents button{position:relative;flex:1 0 auto;min-width:84px;padding:0 10px;border:0;border-right:1px solid var(--line);
   background:none;text-align:left;transition:background .2s}
 .nr-agents span{display:block;font-size:13px;font-weight:500}
 .nr-agents small{font-size:9px;white-space:nowrap}
 .nr-agents button:hover{background:#fff}
-.nr-agents button.is-active{background:#fff;box-shadow:inset 0 -3px #ff5a5f}
+.nr-agents button.is-active{background:#fff;box-shadow:inset 0 -3px var(--gold)}
 .nr-ask{position:absolute;top:19%;left:var(--col);width:27%}
-.nr-quote-tab{width:42px;height:42px;display:grid;place-items:center;border:1px solid rgba(20,20,20,.3);border-bottom:0;
+.nr-quote-tab{width:42px;height:42px;display:grid;place-items:center;border:1px solid rgba(20,41,60,.3);border-bottom:0;
   background:var(--paper);font:700 34px/1 Georgia,serif;padding-top:14px}
-.nr-box{position:relative;border:1px solid rgba(20,20,20,.3);background:rgba(239,236,230,.92);transition:border-color .2s}
-.nr-box:focus-within{border-color:#ff5a5f}
+.nr-box{position:relative;border:1px solid rgba(20,41,60,.3);background:rgba(246,243,236,.92);transition:border-color .2s}
+.nr-box:focus-within{border-color:var(--gold)}
 .nr-box textarea{position:relative;display:block;width:100%;min-height:92px;padding:14px;border:0;outline:0;resize:none;
   background:transparent!important;color:var(--ink)!important;font:400 14px/1.5 var(--font-geist-sans),Arial,sans-serif}
 .nr-typing{position:absolute;inset:14px 14px auto;color:var(--dim);font:400 12px/1.5 var(--mono);text-transform:uppercase}
@@ -470,29 +520,36 @@ const styles = `
 .nr-box-actions button{min-height:42px;padding:0 14px;border:0;border-right:1px solid var(--line);background:none;
   font:500 11px/1 var(--mono);letter-spacing:.04em;text-transform:uppercase}
 .nr-box-actions button:hover:not(:disabled){background:#fff}
-.nr-box-actions .is-listening{color:#c2383f;animation:nrPulse 1s ease-in-out infinite}
+.nr-box-actions .is-listening{color:#8a6a2f;animation:nrPulse 1s ease-in-out infinite}
 .nr-box-actions .nr-send{margin-left:auto;border-right:0;background:var(--ink);color:var(--paper)}
-.nr-box-actions .nr-send:hover:not(:disabled){background:#c2383f}
-.nr-notice{margin:10px 0 0;padding:8px 10px;border-left:2px solid #ff5a5f;background:rgba(255,255,255,.75);font-size:12px;line-height:1.45}
+.nr-box-actions .nr-send:hover:not(:disabled){background:var(--blue)}
+.nr-notice{margin:10px 0 0;padding:8px 10px;border-left:2px solid var(--gold);background:rgba(255,255,255,.75);font-size:12px;line-height:1.45}
 .nr-panel{position:absolute;top:19%;right:var(--col);bottom:110px;width:27%;overflow-y:auto;scrollbar-width:thin}
 .nr-suggestions button{display:flex;align-items:center;gap:12px;width:100%;min-height:46px;padding:8px 4px;border:0;
-  border-bottom:1px solid rgba(20,20,20,.16);background:none;text-align:left;font-size:13.5px;line-height:1.35}
-.nr-suggestions small{padding-bottom:10px;border-bottom:1px solid rgba(20,20,20,.3)}
+  border-bottom:1px solid rgba(20,41,60,.16);background:none;text-align:left;font-size:13.5px;line-height:1.35}
+.nr-suggestions small{padding-bottom:10px;border-bottom:1px solid rgba(20,41,60,.3)}
 .nr-suggestions i{flex:0 0 5px;height:5px;border-radius:50%;background:var(--ink);transition:transform .2s}
-.nr-suggestions button:hover i{transform:scale(1.8);background:#ff5a5f}
-.nr-question{padding-bottom:14px;border-bottom:1px solid rgba(20,20,20,.2);animation:nrIn .5s ease both}
-.nr-question p{margin:6px 0 0;font-size:14px;line-height:1.45;color:rgba(20,20,20,.78)}
+.nr-suggestions button:hover i{transform:scale(1.8);background:var(--gold)}
+.nr-question{padding-bottom:14px;border-bottom:1px solid rgba(20,41,60,.2);animation:nrIn .5s ease both}
+.nr-question p{margin:6px 0 0;font-size:14px;line-height:1.45;color:rgba(20,41,60,.78)}
 .nr-reply{padding-top:14px;animation:nrIn .5s ease both}
 .nr-answer{margin:8px 0 16px;white-space:pre-line;font-size:16px;line-height:1.5}
-.nr-dots{display:flex;gap:7px;padding:20px 0}
-.nr-dots i{width:8px;height:8px;border-radius:50%;background:#ff5a5f;animation:nrPulse 1s ease-in-out infinite}
+.nr-search{padding-top:14px;animation:nrIn .3s ease both}
+.nr-search p{display:flex;align-items:center;gap:12px;margin:8px 0 14px;font-size:16px;line-height:1.5}
+.nr-search-bar{height:3px;background:linear-gradient(90deg,transparent,var(--gold),var(--blue),transparent) 0 0/50% 100% no-repeat rgba(20,41,60,.1);animation:nrSearch 1.2s linear infinite}
+.nr-meter{display:flex;align-items:center;gap:12px;margin-top:10px;font:500 11px/1 var(--mono);text-transform:uppercase;color:var(--dim)}
+.nr-meter i{flex:1;height:8px;overflow:hidden;background:rgba(20,41,60,.12)}
+.nr-meter b{display:block;height:100%;background:linear-gradient(90deg,var(--gold-light),var(--blue));transform-origin:left;transition:transform .08s linear}
+.nr-dots{display:flex;gap:6px}
+.nr-dots i{width:8px;height:8px;border-radius:50%;background:var(--gold);animation:nrPulse 1s ease-in-out infinite}
 .nr-dots i:nth-child(2){animation-delay:.15s}.nr-dots i:nth-child(3){animation-delay:.3s}
 .nr-headline{position:absolute;left:var(--col);bottom:34px;pointer-events:none}
 .nr-headline h1{display:flex;flex-direction:column;align-items:flex-start;margin:12px 0 0;font-size:clamp(30px,3.7vw,68px);
   font-weight:400;line-height:1;letter-spacing:-.03em}
 .nr-headline span{padding:.1em .22em .16em;border:2px solid transparent}
-.nr-line-one{background:linear-gradient(var(--paper),var(--paper)) padding-box,linear-gradient(90deg,#ff8a3d,#ff3d8b) border-box}
-.nr-line-two{margin-top:-2px;background:linear-gradient(var(--paper),var(--paper)) padding-box,linear-gradient(90deg,#ffb347,#ff8a3d,#ff3d8b) border-box}
+.nr-line-one{background:linear-gradient(var(--paper),var(--paper)) padding-box,linear-gradient(90deg,#b08d4f,#2f74b5) border-box}
+.nr-line-two{margin-top:-2px;background:linear-gradient(var(--paper),var(--paper)) padding-box,linear-gradient(90deg,#d4b978,#b08d4f,#2f74b5) border-box}
+@keyframes nrSearch{from{background-position:-100% 0}to{background-position:200% 0}}
 @keyframes nrPulse{50%{opacity:.35}}
 @keyframes nrCaret{50%{opacity:0}}
 @keyframes nrIn{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
