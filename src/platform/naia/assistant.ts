@@ -15,6 +15,7 @@ import {
   orchestrateNaiaCommand,
   type NaiaOrchestrationResult,
 } from "@/features/naia/orchestrator";
+import { answerListQuestion } from "@/features/naia/quick-answers";
 import {
   inferPersonalCalendarDays,
   isAssistantIdentityQuery,
@@ -163,6 +164,16 @@ export async function planNaiaAssistant({
   });
   if (personalAnswer) {
     return { mode: "local-orchestrated", result: personalAnswer };
+  }
+
+  const listAnswer = allowPersonalData
+    ? answerListQuestion(command, crmReadLeads)
+    : null;
+  if (listAnswer) {
+    return {
+      mode: "local-orchestrated",
+      result: createDirectAnswer({ ...listAnswer, command, crmLeads }),
+    };
   }
 
   // Deterministic answers and every write plan stay authoritative. The LLM is
@@ -1119,6 +1130,7 @@ function buildSystemPrompt() {
     "Ta réponse est lue à voix haute. Parle comme une collègue aimable et sûre d'elle: phrases courtes, mots simples, ton naturel. Trois phrases et 50 mots maximum, sauf si l'utilisateur demande des détails. Donne l'essentiel d'abord, au plus trois éléments, sans liste, sans markdown, sans emoji. Même dans une réponse courte, si un fait vient de operatingContext, commence par « D'après des données simulées ». Écris response dans la langue du champ command: anglais si command est en anglais, arabe si command est en arabe, français si command est en français.",
     "Réponds toujours au fond de la question. Ne réponds jamais seulement qu'un agent prend le relais, peut lire un module ou peut préparer une action.",
     "Pour une information insuffisante, pose une seule question de clarification utile.",
+    "Ne dis jamais que tu rediriges ou que tu ouvres une page: l'application s'en charge. Les dates de paiement et de projet ne sont pas des meetings.",
     "Ne prétends jamais avoir exécuté une écriture, envoyé un message, créé un événement ou modifié le CRM.",
   ].join(" ");
 }

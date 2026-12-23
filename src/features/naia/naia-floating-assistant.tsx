@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useRouter } from "next/navigation";
 import {
   CheckCircle2,
   Loader2,
@@ -191,6 +192,7 @@ const PANEL_CSS = `
 `;
 
 export function NaiaFloatingAssistant() {
+  const router = useRouter();
   const [command, setCommand] = useState("");
   const [result, setResult] = useState<ApiResult | null>(null);
   const [conversation, setConversation] = useState<ConversationMessage[]>([]);
@@ -457,6 +459,7 @@ export function NaiaFloatingAssistant() {
         return Array.from(byId.values());
       });
       if (options.speak) speakText(payload.response);
+      if (payload.navigateTo) router.push(payload.navigateTo);
     } catch {
       setNotice("NAIA n'a pas pu terminer l'orchestration.");
     } finally {

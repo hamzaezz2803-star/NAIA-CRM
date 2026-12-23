@@ -50,10 +50,12 @@ Phrase à coller à l'étape 4 :
 puis demander « Quelle est l'opportunité qui a été perdue ? ». Se taire 2 secondes, ou cliquer **Terminer**.
 Garder 3 questions par minute au maximum, et 30 questions orales par jour.
 
+Autres demandes qui marchent (connecté avec Google) : « liste des meetings », « quels leads sont en retard ? »,
+« liste des clients », « redirige-moi vers le pipeline », « ouvre les relances ».
+
 ### À éviter
 
 - Interroger NAIA sans être connecté avec Google : elle ne voit pas les leads et répond « 0 lead à relancer ».
-- Demander à NAIA « Quels leads sont en retard ? » : la réponse porte sur des projets simulés.
 - Le bouton « Relance IA » de la **carte** : les brouillons ne s'affichent que dans la fiche.
 - Docs Generator, transcription des meetings, brief quotidien, Slack, WhatsApp : non configurés.
 - Projects, HR, Finance, Automations : pages vitrines, à présenter comme des perspectives.

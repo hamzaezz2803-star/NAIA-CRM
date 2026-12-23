@@ -152,7 +152,9 @@ function TypedAnswer({
   const endRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
-    const step = prefersReducedMotion() ? text.length : 2;
+    const step = prefersReducedMotion()
+      ? text.length
+      : Math.max(2, Math.ceil(text.length / 120));
     let current = 0;
     onTypingChange(true);
     const timer = setInterval(() => {

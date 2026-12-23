@@ -222,7 +222,10 @@ export function detectSpokenLanguage(text: string): SpokenLanguage {
 
 /** Removes what a voice reads badly: markdown, emojis, abbreviated amounts. */
 export function toSpokenText(text: string) {
+  // A list stays on screen: only its first sentence is read aloud.
   const cleanText = text
+    .replace(/\s*•[\s\S]*$/, "")
+    .replace(/\s*:$/, ".")
     .replace(/(\d)\ufe0f?\u20e3/g, "$1.")
     .replace(/\p{Extended_Pictographic}|\ufe0f|\u200d/gu, "")
     .replace(/[*_#`]+/g, "")

@@ -451,6 +451,7 @@ The following features and security updates have been successfully implemented:
 
 - **AI Extraction** : Implemented natural language lead note parsing using Groq AI.
 - **Audio Transcription** : Implemented user audio voice recording transcription using Groq Whisper (`whisper-large-v3`).
+- **NAIA quick answers** : `src/features/naia/quick-answers.ts` answers CRM lists from the visible leads without an LLM, and page requests return `navigateTo` from `/api/naia/orchestrate` for the web client to open.
 - **Security Check** : Secured the transcription API route with explicit Supabase session authentication and a maximum audio file size limit of 10MB to prevent denial of service / abuse.
 
 ### 3. Notification Engine & RLS Policies

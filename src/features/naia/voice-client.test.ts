@@ -322,6 +322,9 @@ describe("NAIA native voices", () => {
     expect(toSpokenText("1️⃣ **Medina** : 78 k MAD 🚀")).toBe(
       "1. Medina : 78 mille dirhams",
     );
+    expect(toSpokenText("2 meetings sont fixés :\n• Atlas\n• Medina")).toBe(
+      "2 meetings sont fixés.",
+    );
   });
 
   it("speaks with the native voice without calling ElevenLabs", async () => {

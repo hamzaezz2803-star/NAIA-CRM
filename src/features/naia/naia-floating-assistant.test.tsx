@@ -10,6 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NaiaFloatingAssistant } from "./naia-floating-assistant";
 import { NaiaPageContextProvider } from "./naia-page-context";
 
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn() }),
+}));
+
 function renderAssistant(pathname = "/dashboard/leads") {
   return render(
     <NaiaPageContextProvider pathname={pathname}>

@@ -94,6 +94,7 @@ type SpeechRecognitionEventLike = {
   };
 };
 
+const NAVIGATION_DELAY_MS = 1800;
 const commandExamples = [
   "Salma, passe Atlas en meeting booked et pr\u00e9pare le pitch",
   "Nora, pr\u00e9vois le cash sur 90 jours et priorise les relances",
@@ -396,6 +397,11 @@ export function NaiaCommandCenter() {
       ].slice(-8);
       if (options.speak) {
         speakText(payload.response);
+      }
+      if (payload.navigateTo) {
+        const route = payload.navigateTo;
+        // Leaves the time to hear and read "j'ouvre le pipeline".
+        setTimeout(() => router.push(route), NAVIGATION_DELAY_MS);
       }
     } catch {
       setNotice("NAIA n'a pas pu terminer l'orchestration.");

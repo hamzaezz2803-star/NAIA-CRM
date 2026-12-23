@@ -189,6 +189,8 @@ export type NaiaOrchestrationResult = {
     | "settings"
     | "developer"
     | "overview";
+  /** Page the web app must open after showing the answer. */
+  navigateTo?: string;
   response: string;
   responseType: "action" | "answer" | "handoff";
 };
