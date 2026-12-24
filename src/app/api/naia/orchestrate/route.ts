@@ -12,8 +12,10 @@ import {
 } from "@/features/crm/contracts";
 import {
   inferCrmStatus,
+  orchestrateNaiaCommand,
   type NaiaOrchestrationResult,
 } from "@/features/naia/orchestrator";
+import { resolveNavigation } from "@/features/naia/quick-answers";
 import { parseNaiaPageContext } from "@/features/naia/page-context";
 import {
   canonicalizeConversationText,
@@ -82,6 +84,21 @@ export async function POST(request: Request) {
   const webContext = await resolveWebContext();
   if (!webContext) {
     return Response.json({ error: "Authentication required" }, { status: 401 });
+  }
+
+  const navigation = resolveNavigation(command);
+  if (navigation) {
+    return Response.json({
+      ...orchestrateNaiaCommand({
+        agentIdOverride: "naia",
+        command,
+        responseOverride: `D'accord, j'ouvre ${navigation.label}.`,
+      }),
+      actions: [],
+      mode: "local-orchestrated",
+      navigateTo: navigation.route,
+      responseType: "answer",
+    });
   }
 
   const crmLeads = await fetchLeadsAction({ backfill: false });

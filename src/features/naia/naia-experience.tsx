@@ -52,7 +52,9 @@ import {
   type RiskLevel,
 } from "./operating-data";
 import {
+  describeMicrophoneError,
   createVoiceSilenceDetector,
+  VOICE_MICROPHONE_CONSTRAINTS,
   playElevenLabsVoice,
   primeVoicePlayback,
   type VoicePlaybackHandle,
@@ -423,7 +425,9 @@ export function NaiaExperience({
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia(
+        VOICE_MICROPHONE_CONSTRAINTS,
+      );
       const mimeType = getPreferredAudioMimeType();
       const recorder = new MediaRecorder(
         stream,
@@ -492,14 +496,14 @@ export function NaiaExperience({
           recorder.stop();
         }
       }, VOICE_RECORDING_MAX_MS);
-    } catch {
+    } catch (error) {
       if (recordingTimeoutRef.current) {
         clearTimeout(recordingTimeoutRef.current);
         recordingTimeoutRef.current = null;
       }
 
       setIsListening(false);
-      setVoiceNotice("Microphone indisponible ou permission refusee.");
+      setVoiceNotice(describeMicrophoneError(error));
     }
   };
 

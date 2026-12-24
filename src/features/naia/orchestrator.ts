@@ -189,6 +189,8 @@ export type NaiaOrchestrationResult = {
     | "settings"
     | "developer"
     | "overview";
+  /** Page the web app must open after showing the answer. */
+  navigateTo?: string;
   response: string;
   responseType: "action" | "answer" | "handoff";
 };
@@ -318,6 +320,10 @@ export function classifyNaiaAgent(command: string): NaiaAgentId {
     ])
   ) {
     return "developer";
+  }
+
+  if (isLostOpportunityQuestion(normalized)) {
+    return "crm";
   }
 
   if (isCashFlowIntent(normalized)) {
@@ -1197,6 +1203,10 @@ function buildCrmQuestionResponse(command: string, crmLeads: CrmLeadSummary[]) {
     ].join("\n");
   }
 
+  if (isLostOpportunityQuestion(normalized)) {
+    return buildLostOpportunityResponse(crmLeads);
+  }
+
   if (!isCrmReadQuestion(normalized)) return null;
 
   const requestedStatus = inferCrmQuestionStatus(normalized);
@@ -1237,6 +1247,54 @@ function buildCrmQuestionResponse(command: string, crmLeads: CrmLeadSummary[]) {
     `Il y a ${crmLeads.length} ${leadLabel} dans le CRM, dont ${openLeadCount} ${activeLabel}.`,
     counts.length > 0 ? counts.join(" · ") : "Aucun lead chargé.",
   ].join("\n");
+}
+
+/** "Quelle opportunité a été perdue ?", not "passe ce lead en perdu". */
+function isLostOpportunityQuestion(normalizedCommand: string) {
+  const tokens = tokenSet(normalizedCommand.replace(/['’-]/g, " "));
+  return (
+    hasAnyToken(tokens, ["perdu", "perdue", "perdus", "perdues"]) &&
+    hasAnyToken(tokens, [
+      "affaire",
+      "affaires",
+      "client",
+      "clients",
+      "lead",
+      "leads",
+      "opportunite",
+      "opportunites",
+      "prospect",
+      "prospects",
+    ]) &&
+    hasAnyToken(tokens, [
+      "combien",
+      "est",
+      "liste",
+      "quel",
+      "quelle",
+      "quelles",
+      "quels",
+      "qui",
+    ]) &&
+    !hasAnyToken(tokens, ["change", "marque", "mets", "passe", "pourquoi"])
+  );
+}
+
+function buildLostOpportunityResponse(crmLeads: CrmLeadSummary[]) {
+  if (crmLeads.length === 0) return "Je ne vois aucun lead dans le CRM.";
+
+  const lostLeads = crmLeads.filter((lead) => lead.status === "dead-end");
+  if (lostLeads.length === 0) {
+    return "Bonne nouvelle, aucune opportunité n'a été perdue.";
+  }
+
+  const describe = (lead: CrmLeadSummary) =>
+    [lead.companyName, lead.topic].filter(Boolean).join(", pour ");
+  if (lostLeads.length === 1) {
+    return `Une seule opportunité a été perdue : ${describe(lostLeads[0])}.`;
+  }
+  const others = lostLeads.length - 3;
+  return `${lostLeads.length} opportunités ont été perdues : ${lostLeads.slice(0, 3).map(describe).join(" ; ")}${others > 0 ? ` ; et ${others} de plus` : ""}.`;
 }
 
 function isCrmStatusDefinitionQuestion(normalizedCommand: string) {

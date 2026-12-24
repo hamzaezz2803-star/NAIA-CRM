@@ -2,9 +2,14 @@ import { render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  fetchLeadsAction: vi.fn(),
   fetchMeetingIntelligenceAction: vi.fn(),
   getAppSession: vi.fn(),
   listGoogleCalendarEvents: vi.fn(),
+}));
+
+vi.mock("@/features/crm/actions", () => ({
+  fetchLeadsAction: mocks.fetchLeadsAction,
 }));
 
 vi.mock("@/features/meeting-notes/actions", () => ({
@@ -23,10 +28,12 @@ vi.mock("@/features/meeting-notes/meeting-intelligence-workspace", () => ({
   MeetingIntelligenceWorkspace: ({
     calendarEvents,
     calendarUnavailable,
+    leadMeetings,
     variant,
   }: {
     calendarEvents: Array<{ id: string; title: string }>;
     calendarUnavailable: boolean;
+    leadMeetings: Array<{ leadId: string; topic: string }>;
     variant: string;
   }) => (
     <div
@@ -36,6 +43,9 @@ vi.mock("@/features/meeting-notes/meeting-intelligence-workspace", () => ({
     >
       {calendarEvents.map((event) => (
         <span key={event.id}>{event.title}</span>
+      ))}
+      {leadMeetings.map((lead) => (
+        <span key={lead.leadId}>{lead.topic}</span>
       ))}
     </div>
   ),
@@ -58,6 +68,7 @@ describe("Meetings page", () => {
       meetings: [],
       organizationId: "org-1",
     });
+    mocks.fetchLeadsAction.mockResolvedValue([]);
     mocks.listGoogleCalendarEvents.mockResolvedValue([]);
   });
 
@@ -83,7 +94,7 @@ describe("Meetings page", () => {
     );
   });
 
-  it("loads the complete Casablanca day and passes only that agenda to focus mode", async () => {
+  it("loads seven complete Casablanca days of Calendar events", async () => {
     mocks.listGoogleCalendarEvents.mockResolvedValue([
       {
         id: "evt-oracle",
@@ -96,7 +107,7 @@ describe("Meetings page", () => {
 
     expect(mocks.listGoogleCalendarEvents).toHaveBeenCalledWith({
       maxResults: 50,
-      timeMax: "2026-08-10T23:00:00.000Z",
+      timeMax: "2026-08-16T23:00:00.000Z",
       timeMin: "2026-08-09T23:00:00.000Z",
     });
     expect(
@@ -108,13 +119,36 @@ describe("Meetings page", () => {
     );
   });
 
-  it("does not load private meeting data for another account", async () => {
+  it("shows booked leads even when Google Calendar is unavailable", async () => {
+    mocks.listGoogleCalendarEvents.mockRejectedValue(new Error("offline"));
+    mocks.fetchLeadsAction.mockResolvedValue([
+      {
+        id: "lead-1",
+        leadDate: "2026-08-11T10:00:00.000Z",
+        status: "meeting-booked",
+        topic: "Démo Atlas",
+      },
+      {
+        id: "lead-2",
+        leadDate: "2026-08-11T10:00:00.000Z",
+        status: "lead-to-contact",
+        topic: "Lead à contacter",
+      },
+    ]);
+
+    render(await MeetingsPage());
+
+    expect(screen.getByText("Démo Atlas")).toBeInTheDocument();
+    expect(screen.queryByText("Lead à contacter")).not.toBeInTheDocument();
+  });
+
+  it("does not load meeting data for a session without an email", async () => {
     mocks.getAppSession.mockResolvedValue({
       authMode: "supabase",
       isSupabaseConfigured: true,
       organization: { name: "Qarizmi", slug: "qarizmi" },
       user: {
-        email: "stagiaire@qarizmi.com",
+        email: "",
         name: "Stagiaire",
         role: "member",
       },
@@ -123,9 +157,10 @@ describe("Meetings page", () => {
     render(await MeetingsPage());
 
     expect(
-      screen.getByText("Les notes de meeting sont réservées à Ali et Nabil."),
+      screen.getByText("Connecte-toi pour accéder aux notes de meeting."),
     ).toBeInTheDocument();
     expect(mocks.listGoogleCalendarEvents).not.toHaveBeenCalled();
+    expect(mocks.fetchLeadsAction).not.toHaveBeenCalled();
     expect(mocks.fetchMeetingIntelligenceAction).not.toHaveBeenCalled();
   });
 });

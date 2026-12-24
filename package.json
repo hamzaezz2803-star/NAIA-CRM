@@ -4,6 +4,9 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "demo": "node scripts/demo.mjs",
+    "demo:data": "node --env-file=.env.local scripts/demo-data.mjs",
+    "demo:data:remove": "node --env-file=.env.local scripts/demo-data.mjs --remove",
     "build": "next build",
     "crm:trello-import": "tsx scripts/crm-trello-import.ts",
     "google:oauth-reattest": "tsx scripts/google-oauth-reattest.ts",

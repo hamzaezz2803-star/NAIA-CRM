@@ -7,6 +7,7 @@ import {
   Bell,
   BookOpen,
   CalendarDays,
+  CalendarPlus,
   Check,
   CheckCircle2,
   Clock3,
@@ -53,7 +54,7 @@ import {
   saveMeetingCaptureDraftAction,
   syncGeminiMeetingNotesAction,
 } from "./actions";
-import { isMeetingOnDay } from "./calendar-day";
+import { buildMeetingAgenda, type LeadMeeting } from "./agenda";
 import {
   MAX_RECORDING_BYTES,
   MAX_RECORDING_CHUNKS,
@@ -66,6 +67,7 @@ import {
   type MeetingWorkspace,
   type RecordingManifest,
 } from "./contracts";
+import { MeetingAgenda, NextMeetingPanel } from "./meeting-agenda";
 import {
   appendMeetingRecordingChunk,
   finalizeMeetingRecordingRecovery,
@@ -79,6 +81,8 @@ const AUDIO_CHUNK_BYTES = 5 * 1024 * 1024;
 const POLLING_INTERVAL_MS = 5_000;
 const GOOGLE_MEETING_NOTES_AUTH_URL =
   "/api/integrations/google/auth?intent=meeting-notes";
+const FOCUS_ICON_LINK =
+  "inline-flex h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-xl px-3 text-sm font-medium text-[var(--maison-text-secondary)] transition-colors hover:bg-[var(--maison-border-subtle)] hover:text-[var(--maison-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--maison-brass)]";
 const ACTIVE_JOB_STATUSES = new Set([
   "queued",
   "claimed",
@@ -112,11 +116,16 @@ export function MeetingIntelligenceWorkspace({
   calendarEvents = [],
   calendarUnavailable = false,
   initialState,
+  leadMeetings = [],
+  renderedAt,
   variant = "full",
 }: {
   calendarEvents?: GoogleCalendarEventSummary[];
   calendarUnavailable?: boolean;
   initialState: MeetingIntelligenceState;
+  leadMeetings?: LeadMeeting[];
+  /** Server render time, so the agenda hydrates with the same clock. */
+  renderedAt?: string;
   variant?: "focus" | "full";
 }) {
   const isFocusMode = variant === "focus";
@@ -135,6 +144,9 @@ export function MeetingIntelligenceWorkspace({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isOpeningMeeting, setIsOpeningMeeting] = useState(false);
   const [focusSelection, setFocusSelection] = useState("");
+  const [now, setNow] = useState(() =>
+    renderedAt ? new Date(renderedAt) : new Date(),
+  );
   const [isApproving, setIsApproving] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const [isUploadingSupport, setIsUploadingSupport] = useState(false);
@@ -200,9 +212,15 @@ export function MeetingIntelligenceWorkspace({
       (isFocusMode ? undefined : crmMeetings[0]),
     [crmMeetings, isFocusMode, selectableMeetings, selectedMeetingId],
   );
-  const todayCalendarEvents = useMemo(
-    () => calendarEvents.filter((event) => isMeetingOnDay(event.start)),
-    [calendarEvents],
+  const agendaItems = useMemo(
+    () =>
+      buildMeetingAgenda({
+        events: calendarEvents,
+        leadMeetings,
+        now,
+        workspaces: workspaceState.meetings,
+      }),
+    [calendarEvents, leadMeetings, now, workspaceState.meetings],
   );
   const matchedCalendarEvent = useMemo(
     () => matchCalendarEvent(selectedMeeting, calendarEvents),
@@ -251,6 +269,12 @@ export function MeetingIntelligenceWorkspace({
       else mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
     };
   }, []);
+
+  useEffect(() => {
+    if (!isFocusMode) return;
+    const timer = window.setInterval(() => setNow(new Date()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [isFocusMode]);
 
   useEffect(() => {
     if (notificationPermission !== "granted" || !calendarEvents.length) return;
@@ -1145,32 +1169,29 @@ export function MeetingIntelligenceWorkspace({
       return;
     }
 
-    const event = todayCalendarEvents.find(
-      (candidate) => candidate.id === value,
-    );
-    if (!event) {
+    const item = agendaItems.find((candidate) => candidate.id === value);
+    if (!item) {
       setFocusSelection("");
-      setFeedback({ error: "Ce meeting n'est plus disponible dans Calendar." });
+      setFeedback({ error: "Ce meeting n'est plus dans l'agenda." });
       return;
     }
 
-    setMeetingTitle(event.title);
+    if (!item.eventId) {
+      // The CRM already created this workspace, so there is nothing to open.
+      const workspace = workspaceState.meetings.find(
+        (meeting) => meeting.id === item.meetingId,
+      );
+      if (workspace) installFocusedMeeting(workspace);
+      return;
+    }
+
+    setMeetingTitle(item.title);
     setLiveNotesMarkdown("");
-    setParticipantsText(
-      formatAttendees(
-        (event.attendees ?? [])
-          .map((attendee) => ({
-            displayName: attendee.displayName,
-            email: attendee.email,
-            responseStatus: attendee.responseStatus,
-          }))
-          .filter((attendee) => attendee.displayName || attendee.email),
-      ),
-    );
+    setParticipantsText(formatAttendees(item.attendees));
     setIsOpeningMeeting(true);
     try {
       const result = await openMeetingWorkspaceAction({
-        calendarEventId: event.id,
+        calendarEventId: item.eventId,
         source: "google-calendar",
       });
       const meeting = "meeting" in result ? result.meeting : undefined;
@@ -1273,98 +1294,91 @@ export function MeetingIntelligenceWorkspace({
     const canProcessRecovered = Boolean(
       recoveredRecording && selectedMeeting && captureMode === "idle",
     );
-    const selectedCalendarEvent = todayCalendarEvents.find(
-      (event) => event.id === focusSelection,
+    const selectedAgendaItem = agendaItems.find(
+      (item) => item.id === focusSelection,
     );
+    const isLocked =
+      isActive || captureMode === "uploading" || isOpeningMeeting;
+    const hasOpenPanel =
+      Boolean(selectedMeeting) || focusSelection === "manual";
 
     return (
       <section
         aria-labelledby="meeting-focus-title"
-        className="min-h-dvh bg-stone-100 px-3 py-3 text-stone-950 dark:bg-stone-950 dark:text-stone-50 sm:px-6 sm:py-5"
+        className="min-h-dvh bg-[var(--maison-page)] px-4 py-4 text-[var(--maison-text-primary)] sm:px-6 sm:py-5"
       >
-        <div className="mx-auto flex min-h-[calc(100dvh-1.5rem)] max-w-5xl flex-col sm:min-h-[calc(100dvh-2.5rem)]">
-          <header className="flex min-h-12 items-center gap-2 sm:gap-3">
+        <div className="mx-auto flex min-h-[calc(100dvh-2rem)] max-w-7xl flex-col sm:min-h-[calc(100dvh-2.5rem)]">
+          <header className="flex min-h-12 flex-wrap items-center gap-2 sm:gap-3">
             <Link
               aria-label="Quitter le mode meeting"
-              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-stone-500 transition-colors hover:bg-white hover:text-stone-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 dark:hover:bg-stone-900 dark:hover:text-stone-50"
+              className={FOCUS_ICON_LINK}
               href="/dashboard"
             >
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             </Link>
-            {!isActive && captureMode !== "uploading" ? (
-              <Link
-                aria-label="Ouvrir les comptes rendus"
-                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-stone-500 transition-colors hover:bg-white hover:text-stone-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 dark:hover:bg-stone-900 dark:hover:text-stone-50"
-                href="/meetings/history"
-                title="Comptes rendus"
-              >
-                <BookOpen className="h-4 w-4" aria-hidden="true" />
-              </Link>
-            ) : null}
-            <h1 id="meeting-focus-title" className="sr-only">
-              Notes de meeting
+            <h1
+              id="meeting-focus-title"
+              className="mr-auto font-serif text-2xl"
+            >
+              Meetings
             </h1>
 
-            <label className="min-w-0 flex-1" htmlFor="meeting-focus-select">
-              <span className="sr-only">Meeting du jour</span>
-              <select
-                aria-label="Meeting du jour"
-                className="h-11 w-full rounded-full border border-stone-200 bg-white px-4 text-sm font-medium text-stone-900 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-60 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-50"
-                disabled={
-                  isActive || captureMode === "uploading" || isOpeningMeeting
-                }
-                id="meeting-focus-select"
-                onChange={(event) =>
-                  void selectFocusedMeeting(event.target.value)
-                }
-                value={focusSelection}
-              >
-                <option value="">
-                  {calendarUnavailable
-                    ? "Calendar indisponible · vérifier Google"
-                    : todayCalendarEvents.length
-                      ? "Choisir un meeting du jour"
-                      : "Aucun meeting Calendar aujourd'hui"}
-                </option>
-                {todayCalendarEvents.map((event) => (
-                  <option key={event.id} value={event.id}>
-                    {formatCalendarEventOption(event)}
-                  </option>
-                ))}
-                <option value="manual">Nouveau meeting</option>
-              </select>
-            </label>
+            {!isActive && captureMode !== "uploading" ? (
+              <>
+                <Link
+                  aria-label="Ouvrir les comptes rendus"
+                  className={FOCUS_ICON_LINK}
+                  href="/meetings/history"
+                  title="Comptes rendus"
+                >
+                  <BookOpen className="h-4 w-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">Comptes rendus</span>
+                </Link>
+                <Button
+                  aria-label="Nouveau meeting"
+                  className="h-11 normal-case tracking-normal"
+                  disabled={isLocked}
+                  onClick={() => void selectFocusedMeeting("manual")}
+                  variant="outline"
+                >
+                  <CalendarPlus className="h-4 w-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">Nouveau meeting</span>
+                </Button>
+              </>
+            ) : null}
 
-            <button
-              aria-label={
-                isActive ? "Capture active" : "Démarrer la capture du meeting"
-              }
-              className="inline-flex h-11 w-14 shrink-0 items-center justify-center gap-1.5 rounded-full border border-stone-200 bg-white transition-colors hover:border-stone-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-60 dark:border-stone-800 dark:bg-stone-900 dark:hover:border-stone-700"
-              disabled={
-                !selectedMeeting ||
-                isActive ||
-                captureMode === "uploading" ||
-                isOpeningMeeting ||
-                hasActiveJob(selectedMeeting)
-              }
-              onClick={() => void startRecording()}
-              type="button"
-            >
-              <span
-                className={`h-2.5 w-2.5 rounded-full bg-orange-400 transition-[opacity,box-shadow] duration-200 motion-reduce:transition-none ${
-                  isActive
-                    ? "opacity-100 shadow-[0_0_0_5px_rgba(251,146,60,0.14),0_0_14px_rgba(251,146,60,0.65)] motion-safe:animate-pulse"
-                    : "opacity-25"
-                }`}
-                aria-hidden="true"
-              />
-              <span
-                className={`h-2.5 w-2.5 rounded-full bg-emerald-500 transition-opacity duration-200 motion-reduce:transition-none ${
-                  isActive ? "opacity-25" : "opacity-100"
-                }`}
-                aria-hidden="true"
-              />
-            </button>
+            {selectedMeeting ? (
+              <button
+                aria-label={
+                  isActive ? "Capture active" : "Démarrer la capture du meeting"
+                }
+                className="inline-flex h-11 w-14 shrink-0 items-center justify-center gap-1.5 rounded-full border border-[var(--maison-border)] bg-[var(--maison-card)] transition-colors hover:border-[var(--maison-brass)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--maison-brass)] disabled:cursor-not-allowed disabled:opacity-60"
+                disabled={
+                  isActive ||
+                  captureMode === "uploading" ||
+                  isOpeningMeeting ||
+                  hasActiveJob(selectedMeeting)
+                }
+                onClick={() => void startRecording()}
+                title="Démarrer la capture audio"
+                type="button"
+              >
+                <span
+                  className={`h-2.5 w-2.5 rounded-full bg-orange-400 transition-[opacity,box-shadow] duration-200 motion-reduce:transition-none ${
+                    isActive
+                      ? "opacity-100 shadow-[0_0_0_5px_rgba(251,146,60,0.14),0_0_14px_rgba(251,146,60,0.65)] motion-safe:animate-pulse"
+                      : "opacity-25"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span
+                  className={`h-2.5 w-2.5 rounded-full bg-emerald-500 transition-opacity duration-200 motion-reduce:transition-none ${
+                    isActive ? "opacity-25" : "opacity-100"
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+            ) : null}
 
             {isActive || canProcessRecovered || captureMode === "uploading" ? (
               <Button
@@ -1394,148 +1408,177 @@ export function MeetingIntelligenceWorkspace({
             ) : null}
           </header>
 
-          <div className="relative mt-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm dark:border-stone-800 dark:bg-stone-900">
-            {isOpeningMeeting ? (
-              <div
-                aria-label="Ouverture du meeting"
-                className="absolute inset-0 z-10 flex items-center justify-center bg-white/80 backdrop-blur-sm dark:bg-stone-900/80"
-                role="status"
-              >
-                <LoaderCircle
-                  className="h-5 w-5 animate-spin text-stone-500 motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-              </div>
-            ) : null}
+          <div className="mt-4 grid flex-1 gap-6 lg:grid-cols-[21rem_minmax(0,1fr)] lg:gap-8">
+            <div
+              className={
+                hasOpenPanel ? "hidden lg:block" : "order-2 lg:order-none"
+              }
+            >
+              <MeetingAgenda
+                calendarUnavailable={calendarUnavailable}
+                disabled={isLocked}
+                items={agendaItems}
+                now={now}
+                onSelect={(id) => void selectFocusedMeeting(id)}
+                selectedId={focusSelection}
+              />
+            </div>
 
-            {focusSelection === "manual" && !selectedMeeting ? (
-              <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-5 py-10 sm:px-10">
-                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-stone-400">
-                  Nouveau meeting
-                </p>
-                <label className="mt-6" htmlFor="meeting-focus-manual-title">
-                  <span className="sr-only">Titre du meeting</span>
-                  <input
-                    autoFocus
-                    className="h-14 w-full border-0 border-b border-stone-200 bg-transparent px-0 text-2xl font-semibold outline-none placeholder:text-stone-300 focus:border-teal-600 focus:ring-0 dark:border-stone-700 dark:placeholder:text-stone-600"
-                    id="meeting-focus-manual-title"
-                    maxLength={300}
-                    onChange={(event) => setMeetingTitle(event.target.value)}
-                    placeholder="Titre du meeting"
-                    value={meetingTitle}
-                  />
-                </label>
-                <label
-                  className="mt-6"
-                  htmlFor="meeting-focus-manual-participants"
+            <div className="relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-[var(--maison-border)] bg-[var(--maison-card)]">
+              {hasOpenPanel && !isLocked ? (
+                <button
+                  className="inline-flex min-h-11 items-center gap-2 self-start px-5 pt-2 text-sm font-medium text-[var(--maison-text-secondary)] hover:text-[var(--maison-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--maison-brass)] lg:hidden"
+                  onClick={() => void selectFocusedMeeting("")}
+                  type="button"
                 >
-                  <span className="sr-only">Participants</span>
-                  <input
-                    className="h-12 w-full rounded-lg border border-stone-200 bg-transparent px-3 text-sm outline-none placeholder:text-stone-400 focus-visible:ring-2 focus-visible:ring-teal-600 dark:border-stone-700"
-                    id="meeting-focus-manual-participants"
-                    maxLength={4_000}
-                    onChange={(event) =>
-                      setParticipantsText(event.target.value)
-                    }
-                    placeholder="Participants (noms ou emails)"
-                    value={participantsText}
-                  />
-                </label>
-                <Button
-                  className="mt-8 h-11 self-start rounded-full px-5"
-                  disabled={isOpeningMeeting || !meetingTitle.trim()}
-                  onClick={() => void createManualMeeting()}
+                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                  Tous les meetings
+                </button>
+              ) : null}
+              {isOpeningMeeting ? (
+                <div
+                  aria-label="Ouverture du meeting"
+                  className="absolute inset-0 z-10 flex items-center justify-center bg-[var(--maison-card)]/80 backdrop-blur-sm"
+                  role="status"
                 >
-                  Commencer
-                </Button>
-              </div>
-            ) : selectedMeeting ? (
-              <div className="flex min-h-0 flex-1 flex-col px-5 pb-5 pt-6 sm:px-10 sm:pb-8 sm:pt-9">
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-                  <label
-                    className="min-w-0 flex-1"
-                    htmlFor="meeting-focus-title-input"
-                  >
+                  <LoaderCircle
+                    className="h-5 w-5 animate-spin text-[var(--maison-text-secondary)] motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                </div>
+              ) : null}
+
+              {focusSelection === "manual" && !selectedMeeting ? (
+                <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-5 py-10 sm:px-10">
+                  <h2 className="text-sm font-medium text-[var(--maison-text-secondary)]">
+                    Nouveau meeting
+                  </h2>
+                  <label className="mt-6" htmlFor="meeting-focus-manual-title">
                     <span className="sr-only">Titre du meeting</span>
                     <input
-                      className="w-full border-0 bg-transparent p-0 text-2xl font-semibold leading-tight outline-none placeholder:text-stone-300 focus:ring-0 sm:text-3xl dark:placeholder:text-stone-600"
-                      id="meeting-focus-title-input"
+                      autoFocus
+                      className="h-14 w-full border-0 border-b border-[var(--maison-border)] bg-transparent px-0 text-2xl font-semibold outline-none placeholder:text-[var(--maison-text-secondary)] focus:border-[var(--maison-brass)] focus:ring-0"
+                      id="meeting-focus-manual-title"
                       maxLength={300}
                       onChange={(event) => setMeetingTitle(event.target.value)}
+                      placeholder="Titre du meeting"
                       value={meetingTitle}
                     />
                   </label>
-                  <span
-                    aria-live="polite"
-                    className="shrink-0 text-xs text-stone-400 sm:mt-1"
+                  <label
+                    className="mt-6"
+                    htmlFor="meeting-focus-manual-participants"
                   >
-                    {draftSaveLabel(draftSaveState)}
-                  </span>
+                    <span className="sr-only">Participants</span>
+                    <input
+                      className="h-12 w-full rounded-lg border border-[var(--maison-border)] bg-transparent px-3 text-sm outline-none placeholder:text-[var(--maison-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--maison-brass)]"
+                      id="meeting-focus-manual-participants"
+                      maxLength={4_000}
+                      onChange={(event) =>
+                        setParticipantsText(event.target.value)
+                      }
+                      placeholder="Participants (noms ou emails)"
+                      value={participantsText}
+                    />
+                  </label>
+                  <Button
+                    className="mt-8 h-11 self-start rounded-full px-5"
+                    disabled={isOpeningMeeting || !meetingTitle.trim()}
+                    onClick={() => void createManualMeeting()}
+                  >
+                    Commencer
+                  </Button>
                 </div>
-
-                <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-stone-500">
-                  {(selectedCalendarEvent?.start ??
-                  selectedMeeting.startsAt) ? (
-                    <span>
-                      {formatMeetingDate(
-                        selectedCalendarEvent?.start ??
-                          selectedMeeting.startsAt,
-                      )}
-                    </span>
-                  ) : null}
-                  {selectedCalendarEvent?.conferenceUrl ? (
-                    <a
-                      className="font-medium text-teal-700 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 dark:text-teal-300"
-                      href={selectedCalendarEvent.conferenceUrl}
-                      rel="noreferrer"
-                      target="_blank"
+              ) : selectedMeeting ? (
+                <div className="flex min-h-0 flex-1 flex-col px-5 pb-5 pt-6 sm:px-10 sm:pb-8 sm:pt-9">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                    <label
+                      className="min-w-0 flex-1"
+                      htmlFor="meeting-focus-title-input"
                     >
-                      Rejoindre
-                    </a>
-                  ) : null}
+                      <span className="sr-only">Titre du meeting</span>
+                      <input
+                        className="w-full border-0 bg-transparent p-0 text-2xl font-semibold leading-tight outline-none placeholder:text-[var(--maison-text-secondary)] focus:ring-0 sm:text-3xl"
+                        id="meeting-focus-title-input"
+                        maxLength={300}
+                        onChange={(event) =>
+                          setMeetingTitle(event.target.value)
+                        }
+                        value={meetingTitle}
+                      />
+                    </label>
+                    <span
+                      aria-live="polite"
+                      className="shrink-0 text-xs text-[var(--maison-text-secondary)] sm:mt-1"
+                    >
+                      {draftSaveLabel(draftSaveState)}
+                    </span>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-[var(--maison-text-secondary)]">
+                    {(selectedAgendaItem?.start ?? selectedMeeting.startsAt) ? (
+                      <span>
+                        {formatMeetingDate(
+                          selectedAgendaItem?.start ?? selectedMeeting.startsAt,
+                        )}
+                      </span>
+                    ) : null}
+                    {selectedAgendaItem?.conferenceUrl ? (
+                      <a
+                        className="font-medium text-[var(--maison-text-primary)] underline underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--maison-brass)]"
+                        href={selectedAgendaItem.conferenceUrl}
+                        rel="noreferrer"
+                        target="_blank"
+                      >
+                        Rejoindre
+                      </a>
+                    ) : null}
+                  </div>
+
+                  <label className="mt-5" htmlFor="meeting-focus-participants">
+                    <span className="sr-only">Participants</span>
+                    <input
+                      aria-label="Participants"
+                      className="h-10 w-full rounded-lg border-0 bg-[var(--maison-page)] px-3 text-sm text-[var(--maison-text-primary)] outline-none placeholder:text-[var(--maison-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--maison-brass)]"
+                      id="meeting-focus-participants"
+                      maxLength={4_000}
+                      onChange={(event) =>
+                        setParticipantsText(event.target.value)
+                      }
+                      placeholder="Participants"
+                      value={participantsText}
+                    />
+                  </label>
+
+                  <label
+                    className="mt-5 flex min-h-0 flex-1 flex-col"
+                    htmlFor="meeting-focus-notes"
+                  >
+                    <span className="sr-only">Notes</span>
+                    <textarea
+                      autoFocus
+                      aria-label="Notes"
+                      className="min-h-[50vh] flex-1 resize-none border-0 bg-transparent p-0 text-base leading-7 outline-none placeholder:text-[var(--maison-text-secondary)] focus:ring-0 sm:min-h-[56vh]"
+                      id="meeting-focus-notes"
+                      maxLength={500_000}
+                      onChange={(event) =>
+                        setLiveNotesMarkdown(event.target.value)
+                      }
+                      placeholder="Prends tes notes ici…"
+                      value={liveNotesMarkdown}
+                    />
+                  </label>
                 </div>
-
-                <label className="mt-5" htmlFor="meeting-focus-participants">
-                  <span className="sr-only">Participants</span>
-                  <input
-                    aria-label="Participants"
-                    className="h-10 w-full rounded-lg border-0 bg-stone-50 px-3 text-sm text-stone-600 outline-none placeholder:text-stone-400 focus-visible:ring-2 focus-visible:ring-teal-600 dark:bg-stone-950 dark:text-stone-300"
-                    id="meeting-focus-participants"
-                    maxLength={4_000}
-                    onChange={(event) =>
-                      setParticipantsText(event.target.value)
-                    }
-                    placeholder="Participants"
-                    value={participantsText}
-                  />
-                </label>
-
-                <label
-                  className="mt-5 flex min-h-0 flex-1 flex-col"
-                  htmlFor="meeting-focus-notes"
-                >
-                  <span className="sr-only">Notes</span>
-                  <textarea
-                    autoFocus
-                    aria-label="Notes"
-                    className="min-h-[50vh] flex-1 resize-none border-0 bg-transparent p-0 text-base leading-7 outline-none placeholder:text-stone-300 focus:ring-0 sm:min-h-[56vh] dark:placeholder:text-stone-600"
-                    id="meeting-focus-notes"
-                    maxLength={500_000}
-                    onChange={(event) =>
-                      setLiveNotesMarkdown(event.target.value)
-                    }
-                    placeholder="Prends tes notes ici…"
-                    value={liveNotesMarkdown}
-                  />
-                </label>
-              </div>
-            ) : (
-              <div className="flex flex-1 items-center justify-center px-6 py-16 text-center">
-                <p className="max-w-sm text-sm leading-6 text-stone-400">
-                  Choisis un meeting du jour ou crée un nouveau meeting.
-                </p>
-              </div>
-            )}
+              ) : (
+                <NextMeetingPanel
+                  disabled={isLocked}
+                  items={agendaItems}
+                  now={now}
+                  onCreate={() => void selectFocusedMeeting("manual")}
+                  onSelect={(id) => void selectFocusedMeeting(id)}
+                />
+              )}
+            </div>
           </div>
 
           {feedback.error || feedback.warnings?.length ? (
@@ -3282,21 +3325,6 @@ function formatMeetingOption(meeting: MeetingWorkspace) {
   const label = meeting.companyName ?? meeting.title;
   const date = formatMeetingDate(meeting.startsAt);
   return date ? `${label} · ${date}` : label;
-}
-
-function formatCalendarEventOption(event: GoogleCalendarEventSummary) {
-  if (!event.start) return event.title;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(event.start)) {
-    return `Toute la journée · ${event.title}`;
-  }
-  const date = new Date(event.start);
-  if (Number.isNaN(date.getTime())) return event.title;
-  const time = new Intl.DateTimeFormat("fr-FR", {
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "Africa/Casablanca",
-  }).format(date);
-  return `${time} · ${event.title}`;
 }
 
 function formatMeetingDate(value?: string) {

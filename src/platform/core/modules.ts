@@ -69,20 +69,20 @@ export const platformModules = [
     name: "Docs Generator",
     shortName: "Docs",
     href: "/proposals",
-    status: "guarded",
+    status: "live",
     owner: "future",
     summary:
-      "Pitch/proposal queues and Drive context are present; generation is guarded.",
+      "Editable proposals and project plans from the CRM; the Drive pitch copy stays guarded.",
   },
   {
     id: "projects",
     name: "Projects",
     shortName: "Projects",
     href: "/projects",
-    status: "guarded",
+    status: "live",
     owner: "future",
     summary:
-      "Delivery workstreams, milestones, deliverables, risks, and status.",
+      "Won leads as delivery projects, with their steps, dates, and progress.",
   },
   {
     id: "hr",

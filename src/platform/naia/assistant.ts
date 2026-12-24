@@ -15,6 +15,7 @@ import {
   orchestrateNaiaCommand,
   type NaiaOrchestrationResult,
 } from "@/features/naia/orchestrator";
+import { answerListQuestion } from "@/features/naia/quick-answers";
 import {
   inferPersonalCalendarDays,
   isAssistantIdentityQuery,
@@ -165,6 +166,16 @@ export async function planNaiaAssistant({
     return { mode: "local-orchestrated", result: personalAnswer };
   }
 
+  const listAnswer = allowPersonalData
+    ? answerListQuestion(command, crmReadLeads)
+    : null;
+  if (listAnswer) {
+    return {
+      mode: "local-orchestrated",
+      result: createDirectAnswer({ ...listAnswer, command, crmLeads }),
+    };
+  }
+
   // Deterministic answers and every write plan stay authoritative. The LLM is
   // used for open questions, never to invent or mutate an action payload.
   if (
@@ -253,7 +264,7 @@ export async function planNaiaAssistant({
               topic: lead.topic,
             })),
           suggestedAgentId: localResult.agent.id,
-          operatingContext: buildNaiaOperatingContext(),
+          operatingContext: buildSimulatedOperatingContext(),
           privateKnowledge: resolvedPrivateKnowledge,
           realGoogleCalendar: undefined,
         }),
@@ -525,7 +536,7 @@ async function answerPersonalQuery({
       command: resultCommand,
       crmLeads,
       response:
-        "Je suis NAIA, l'assistante opérationnelle de Qarizmi. Je comprends ta demande, consulte les sources autorisées et coordonne les agents spécialisés; toute écriture ou action externe reste soumise à ta validation.",
+        "Je suis NAIA, l'assistante de Qarizmi. Je t'aide à suivre tes clients et à préparer tes relances, et c'est toujours toi qui valides.",
     });
   }
 
@@ -1089,20 +1100,37 @@ function formatMailDate(value?: string) {
   }).format(date);
 }
 
+// The simulated pipeline would compete with the real crmSnapshot, and the
+// model blends both into CRM answers, so only non-CRM simulated data is sent.
+function buildSimulatedOperatingContext() {
+  const context = buildNaiaOperatingContext();
+  return {
+    cashFlow: context.cashFlow,
+    followUps: context.followUps,
+    projects: context.projects,
+    risks: context.risks,
+    staffing: context.staffing,
+    summary:
+      "Simulated working data for cash flow, projects, staffing, client payment follow-ups and risks only. The CRM pipeline comes exclusively from crmSnapshot.",
+  };
+}
+
 function buildSystemPrompt() {
   return [
     "Tu es NAIA, l'assistante opérationnelle de Qarizmi.",
     "Comprends la question avant de choisir un agent, puis réponds directement dans la langue de l'utilisateur.",
     'Retourne uniquement du JSON valide: {"agentId":"...","confidence":0.0,"response":"..."}.',
-    "Le crmSnapshot contient des données CRM réelles de l'organisation. N'invente jamais un lead, un chiffre ou une action.",
+    "Le crmSnapshot contient des données CRM réelles de l'organisation. N'invente jamais un lead, un chiffre ou une action. Le statut dead-end signifie opportunité perdue.",
     "operatingContext contient encore des données de travail simulées pour Finance, Projects et HR. Si tu les utilises, commence explicitement par dire qu'il s'agit de données simulées.",
     "privateKnowledge, lorsqu'il est présent, provient du dernier deck générique du Drive privé Qarizmi. Utilise uniquement les extraits fournis et n'invente aucun parcours, credential, chiffre ou offre absent de cette source.",
     "Le contexte privé est réservé aux cofondateurs en conversation privée. Ne le répète jamais comme une information publique et ne prétends pas avoir lu d'autres documents.",
     "Pour une question générale, choisis naia et réponds comme un assistant compétent.",
     "currentPage est un contexte serveur vérifié. Priorité: instruction explicite, entité sélectionnée, module et vue, historique, contexte général.",
     "Une entité explicitement nommée dans la commande remplace toujours l'entité sélectionnée dans currentPage.",
+    "Ta réponse est lue à voix haute. Parle comme une collègue aimable et sûre d'elle: phrases courtes, mots simples, ton naturel. Trois phrases et 50 mots maximum, sauf si l'utilisateur demande des détails. Donne l'essentiel d'abord, au plus trois éléments, sans liste, sans markdown, sans emoji. Même dans une réponse courte, si un fait vient de operatingContext, commence par « D'après des données simulées ». Écris response dans la langue du champ command: anglais si command est en anglais, arabe si command est en arabe, français si command est en français.",
     "Réponds toujours au fond de la question. Ne réponds jamais seulement qu'un agent prend le relais, peut lire un module ou peut préparer une action.",
     "Pour une information insuffisante, pose une seule question de clarification utile.",
+    "Ne dis jamais que tu rediriges ou que tu ouvres une page: l'application s'en charge. Les dates de paiement et de projet ne sont pas des meetings.",
     "Ne prétends jamais avoir exécuté une écriture, envoyé un message, créé un événement ou modifié le CRM.",
   ].join(" ");
 }

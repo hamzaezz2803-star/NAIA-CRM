@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  createSpeechTracker,
+  describeMicrophoneError,
+  detectSpokenLanguage,
+  pickBrowserVoice,
   playElevenLabsVoice,
   primeVoicePlayback,
+  toSpokenText,
   VOICE_PLAYBACK_RATE,
 } from "./voice-client";
 
@@ -236,5 +241,140 @@ describe("NAIA voice client", () => {
     const utterance = speak.mock.calls[0][0] as FakeUtterance;
     expect(utterance.rate).toBe(VOICE_PLAYBACK_RATE);
     expect(onBlocked).toHaveBeenCalledOnce();
+  });
+});
+
+describe("speech tracker", () => {
+  // Feeds [duration in ms, level] parts at 60 frames per second.
+  const track = (...parts: [number, number][]) => {
+    const step = createSpeechTracker(0);
+    const events: [string, number][] = [];
+    let now = 0;
+    for (const [duration, level] of parts) {
+      for (const end = now + duration; now < end; now += 16) {
+        const event = step(level, now);
+        if (event) events.push([event, now]);
+        if (event === "speech-end") return events;
+      }
+    }
+    return events;
+  };
+
+  it("ignores a mouse click and waits for the user to talk", () => {
+    const events = track(
+      [200, 0.001],
+      [50, 0.08],
+      [4000, 0.001],
+      [2000, 0.05],
+      [3000, 0.001],
+    );
+    expect(events.map(([name]) => name)).toEqual([
+      "speech-start",
+      "speech-end",
+    ]);
+    expect(events[1][1]).toBeGreaterThan(8000);
+  });
+
+  it("hears a soft voice until its end", () => {
+    const events = track([500, 0.0008], [3000, 0.007], [3000, 0.0008]);
+    expect(events.map(([name]) => name)).toEqual([
+      "speech-start",
+      "speech-end",
+    ]);
+    expect(events[1][1]).toBeGreaterThan(5500);
+  });
+
+  it("warns when nothing is heard", () => {
+    expect(track([8000, 0.001]).map(([name]) => name)).toEqual(["no-speech"]);
+  });
+});
+
+describe("NAIA native voices", () => {
+  const voice = (name: string, lang: string) =>
+    ({ lang, name }) as SpeechSynthesisVoice;
+  const denise = voice(
+    "Microsoft Denise Online (Natural) - French (France)",
+    "fr-FR",
+  );
+  const voices = [
+    voice("Microsoft Hortense - French (France)", "fr-FR"),
+    voice("Microsoft Sylvie Online (Natural) - French (Canada)", "fr-CA"),
+    denise,
+    voice("Microsoft Aria Online (Natural) - English", "en-US"),
+  ];
+
+  it("picks the natural voice of the spoken language", () => {
+    expect(pickBrowserVoice(voices, "fr")).toBe(denise);
+    expect(pickBrowserVoice(voices, "en")?.name).toContain("Aria");
+    expect(pickBrowserVoice(voices, "de")).toBeNull();
+    const google = voice("Google français", "fr-FR");
+    expect(pickBrowserVoice([voices[0], google], "fr")).toBe(google);
+  });
+
+  it("detects the language, French by default", () => {
+    expect(detectSpokenLanguage("Voici les leads à relancer.")).toBe("fr");
+    expect(detectSpokenLanguage("NAIA")).toBe("fr");
+    expect(detectSpokenLanguage("Here is the list of your leads.")).toBe("en");
+    expect(detectSpokenLanguage("مرحبا، أنا نايا")).toBe("ar");
+  });
+
+  it("removes what a voice reads badly", () => {
+    expect(toSpokenText("1️⃣ **Medina** : 78 k MAD 🚀")).toBe(
+      "1. Medina : 78 mille dirhams",
+    );
+    expect(toSpokenText("2 meetings sont fixés :\n• Atlas\n• Medina")).toBe(
+      "2 meetings sont fixés.",
+    );
+  });
+
+  it("speaks with the native voice without calling ElevenLabs", async () => {
+    const speak = vi.fn();
+    const fetchMock = vi.fn();
+    vi.stubGlobal(
+      "SpeechSynthesisUtterance",
+      class {
+        constructor(public text: string) {}
+      },
+    );
+    vi.stubGlobal("speechSynthesis", {
+      cancel: vi.fn(),
+      getVoices: () => voices,
+      speak,
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    playElevenLabsVoice({
+      onBlocked: vi.fn(),
+      onEnded: vi.fn(),
+      onStarted: vi.fn(),
+      text: "Bonjour, je suis NAIA.",
+    });
+
+    await vi.waitFor(() => expect(speak).toHaveBeenCalledOnce());
+    expect(speak.mock.calls[0][0].voice).toBe(denise);
+    expect(fetchMock).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("describeMicrophoneError", () => {
+  const named = (name: string) => Object.assign(new Error(name), { name });
+
+  it("explains each microphone failure cause", () => {
+    expect(describeMicrophoneError(named("NotFoundError"))).toContain(
+      "Aucun micro détecté",
+    );
+    expect(describeMicrophoneError(named("NotAllowedError"))).toContain(
+      "Accès au micro refusé",
+    );
+    expect(describeMicrophoneError(named("NotReadableError"))).toContain(
+      "autre application",
+    );
+  });
+
+  it("keeps the generic notice for unknown failures", () => {
+    expect(describeMicrophoneError("boom")).toBe(
+      "Microphone indisponible ou permission refusée.",
+    );
   });
 });

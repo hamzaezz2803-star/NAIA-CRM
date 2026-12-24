@@ -12,17 +12,25 @@ import {
   type NaiaAgent,
   type NaiaAgentId,
 } from "./agents";
+import { NaiaRobotHome } from "./naia-robot-home";
 import type { NaiaActionDraft, NaiaOrchestrationResult } from "./orchestrator";
 
 import {
+  describeMicrophoneError,
   createVoiceSilenceDetector,
+  getSearchPhrase,
+  VOICE_MICROPHONE_CONSTRAINTS,
   playElevenLabsVoice,
   primeVoicePlayback,
   VOICE_RECORDING_MAX_MS,
   type VoicePlaybackHandle,
 } from "./voice-client";
 import { buildFirstClickHandler, shouldTriggerGreeting } from "./greeting";
-import { crmLeadStatuses, type CrmLeadDraft } from "@/features/crm/contracts";
+import {
+  crmLeadStatuses,
+  type CrmLeadDraft,
+  type CrmLeadSummary,
+} from "@/features/crm/contracts";
 
 type ApiResult = Omit<NaiaOrchestrationResult, "actions"> & {
   actions: SignedNaiaAction[];
@@ -90,6 +98,7 @@ type SpeechRecognitionEventLike = {
   };
 };
 
+const NAVIGATION_DELAY_MS = 1800;
 const commandExamples = [
   "Salma, passe Atlas en meeting booked et pr\u00e9pare le pitch",
   "Nora, pr\u00e9vois le cash sur 90 jours et priorise les relances",
@@ -107,9 +116,16 @@ const crmStatusLabels: Record<string, string> = {
   won: "Gagn\u00e9",
 };
 
-export function NaiaCommandCenter() {
+export function NaiaCommandCenter({
+  loadLeads,
+}: {
+  loadLeads?: () => Promise<CrmLeadSummary[]>;
+} = {}) {
   const router = useRouter();
-  const [command, setCommand] = useState(commandExamples[0]);
+  // Same leads as the pipeline page, for the miniature of the search.
+  const [previewLeads, setPreviewLeads] = useState<CrmLeadSummary[]>([]);
+  const [questionId, setQuestionId] = useState(0);
+  const [command, setCommand] = useState("");
   const [result, setResult] = useState<ApiResult | null>(null);
   const conversationRef = useRef<ConversationMessage[]>([]);
   const [isRunning, setIsRunning] = useState(false);
@@ -144,13 +160,11 @@ export function NaiaCommandCenter() {
   // â”€â”€â”€ New UI state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const [screen, setScreen] = useState<"home" | "cockpit">("home");
   const [selectedRailId, setSelectedRailId] = useState<NaiaAgentId>("naia");
-  const [hoveredAgentId, setHoveredAgentId] = useState<NaiaAgentId | null>(
-    null,
-  );
-  const [ringPhase, setRingPhase] = useState(0);
-  const ringRafRef = useRef<number | undefined>(undefined);
-  const ringLastTRef = useRef(0);
-  const heroRef = useRef<HTMLDivElement>(null);
+  const [isVoiceOn, setIsVoiceOn] = useState(true);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
+  // The voice toggle only exists on the home screen.
+  const shouldSpeak = isVoiceOn || screen === "cockpit";
 
   const selectedVoice =
     voiceCatalog?.voices.find((voice) => voice.voiceId === selectedVoiceId) ??
@@ -272,33 +286,24 @@ export function NaiaCommandCenter() {
     }
   }, [result]);
 
-  // Animated ring — runs only on the home screen (~30fps)
   useEffect(() => {
-    const prefersReducedMotion = window.matchMedia(
-      "(prefers-reduced-motion: reduce)",
-    ).matches;
-    if (screen !== "home" || prefersReducedMotion) {
-      if (ringRafRef.current !== undefined)
-        cancelAnimationFrame(ringRafRef.current);
-      return;
-    }
-    const loop = (t: number) => {
-      ringRafRef.current = requestAnimationFrame(loop);
-      if (document.hidden) return;
-      if (t - ringLastTRef.current < 33) return;
-      ringLastTRef.current = t;
-      setRingPhase(t / 1000);
-    };
-    ringRafRef.current = requestAnimationFrame(loop);
+    let isMounted = true;
+    loadLeads?.()
+      .then((leads) => {
+        if (isMounted) setPreviewLeads(leads);
+      })
+      .catch(() => undefined);
     return () => {
-      if (ringRafRef.current !== undefined)
-        cancelAnimationFrame(ringRafRef.current);
+      isMounted = false;
     };
-  }, [screen]);
+  }, [loadLeads]);
 
   const speakText = useCallback(
     (rawText: string) => {
-      const text = rawText.replace(/\s+/g, " ").slice(0, 900);
+      const text = rawText
+        .replaceAll("**", "")
+        .replace(/\s+/g, " ")
+        .slice(0, 900);
       speechAudioRef.current?.pause();
       speechAudioRef.current = playElevenLabsVoice({
         onBlocked: (message) => {
@@ -333,11 +338,11 @@ export function NaiaCommandCenter() {
       })
     ) {
       welcomeTriggeredRef.current = true;
-      const greetingText = `Bonjour ${userName}. Système NAIA opérationnel. Prête pour vos commandes.`;
+      const greetingText = `Bonjour ${userName} ! C'est NAIA. On commence par quoi ?`;
 
       // Try speaking immediately (may be blocked by browser autoplay policy).
       const timer = setTimeout(() => {
-        speakText(greetingText);
+        if (!greetingPlayedRef.current) speakText(greetingText);
       }, 1000);
 
       // Autoplay blocker bypass: on the very first user interaction, replay
@@ -359,6 +364,24 @@ export function NaiaCommandCenter() {
     }
   }, [isProfileLoaded, userName, selectedVoiceId, speakText]);
 
+  /** Says "I'm looking" so the search is never a silence; short if muted. */
+  const announceSearch = (question: string, speak?: boolean) =>
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, speak ? 2500 : 700);
+      if (!speak) return;
+      speechAudioRef.current?.pause();
+      speechAudioRef.current = playElevenLabsVoice({
+        onBlocked: () => undefined,
+        onEnded: () => {
+          setIsSpeaking(false);
+          resolve();
+        },
+        onStarted: () => setIsSpeaking(true),
+        text: getSearchPhrase(question),
+        voiceId: selectedVoiceId,
+      });
+    });
+
   const runCommand = async (
     nextCommand = command,
     options: { speak?: boolean } = {},
@@ -370,6 +393,9 @@ export function NaiaCommandCenter() {
     setIsRunning(true);
     setNotice("");
     setTranscript(cleanCommand);
+    setQuestionId((id) => id + 1);
+    greetingPlayedRef.current = true;
+    const announcement = announceSearch(cleanCommand, options.speak);
 
     try {
       const response = await fetch("/api/naia/orchestrate", {
@@ -386,6 +412,7 @@ export function NaiaCommandCenter() {
         throw new Error(payload.error ?? "NAIA orchestration failed");
       }
 
+      await announcement;
       setResult(payload);
       conversationRef.current = [
         ...conversationRef.current,
@@ -394,6 +421,11 @@ export function NaiaCommandCenter() {
       ].slice(-8);
       if (options.speak) {
         speakText(payload.response);
+      }
+      if (payload.navigateTo) {
+        const route = payload.navigateTo;
+        // Leaves the time to hear and read "j'ouvre le pipeline".
+        setTimeout(() => router.push(route), NAVIGATION_DELAY_MS);
       }
     } catch {
       setNotice("NAIA n'a pas pu terminer l'orchestration.");
@@ -493,6 +525,8 @@ export function NaiaCommandCenter() {
   };
 
   const startVoiceControl = () => {
+    // The greeting must not talk over the user's recording.
+    greetingPlayedRef.current = true;
     primeVoicePlayback();
     if (canRecordAudio && !forceBrowserSpeech) {
       void startMediaRecorderControl();
@@ -589,7 +623,7 @@ export function NaiaCommandCenter() {
 
       if (spokenText) {
         setCommand(spokenText);
-        void runCommand(spokenText, { speak: true });
+        void runCommand(spokenText, { speak: shouldSpeak });
         return;
       }
 
@@ -619,7 +653,9 @@ export function NaiaCommandCenter() {
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia(
+        VOICE_MICROPHONE_CONSTRAINTS,
+      );
       const mimeType = getPreferredAudioMimeType();
       const recorder = new MediaRecorder(
         stream,
@@ -653,13 +689,13 @@ export function NaiaCommandCenter() {
           return;
         }
 
-        setTranscript("Transcription NAIA en cours.");
-        void transcribeAudioCommand(audio);
+        setIsTranscribing(true);
+        void transcribeAudioCommand(audio).finally(() =>
+          setIsTranscribing(false),
+        );
       };
-      setTranscript("Je t'ecoute. Je detecterai la fin de ta phrase.");
-      setNotice(
-        "Parle naturellement. NAIA transcrira apres un silence prononce.",
-      );
+      setTranscript("");
+      setNotice("Parle maintenant, je t'écoute.");
       setIsListening(true);
       recorder.start();
       silenceDetectorRef.current = createVoiceSilenceDetector({
@@ -672,8 +708,17 @@ export function NaiaCommandCenter() {
             recorder.stop();
           }
         },
+        onLevel: (level) =>
+          // 21 steps only, to avoid a render for every audio frame.
+          setMicLevel(Math.min(20, Math.round(Math.sqrt(level) * 60)) / 20),
+        onNoSpeech: () => {
+          const microphone = stream.getAudioTracks()[0]?.label;
+          setNotice(
+            `Je n'entends rien. Parle plus près du micro${microphone ? ` « ${microphone} »` : ""} ou vérifie qu'il n'est pas coupé.`,
+          );
+        },
         onSpeechStart: () => {
-          setTranscript("Je t'ecoute. Termine ta phrase naturellement.");
+          setNotice("Je t'entends bien. Termine ta phrase.");
         },
         stream,
       });
@@ -686,14 +731,14 @@ export function NaiaCommandCenter() {
           recorder.stop();
         }
       }, VOICE_RECORDING_MAX_MS);
-    } catch {
+    } catch (error) {
       if (recordingTimeoutRef.current) {
         clearTimeout(recordingTimeoutRef.current);
         recordingTimeoutRef.current = null;
       }
 
       setIsListening(false);
-      setNotice("Microphone indisponible ou permission refusee.");
+      setNotice(describeMicrophoneError(error));
     }
   };
 
@@ -724,6 +769,13 @@ export function NaiaCommandCenter() {
           return;
         }
 
+        if (payload.mode === "no-speech") {
+          setNotice(
+            "Je n'ai pas entendu ta voix. Rapproche-toi du micro et réessaie.",
+          );
+          return;
+        }
+
         if (payload.mode === "groq-error") {
           setNotice(
             payload.message
@@ -738,7 +790,7 @@ export function NaiaCommandCenter() {
 
       setCommand(text);
       setTranscript(text);
-      await runCommand(text, { speak: true });
+      await runCommand(text, { speak: shouldSpeak });
     } catch {
       setNotice(
         "Transcription indisponible. Tu peux relancer la voix navigateur ou utiliser la console texte.",
@@ -767,33 +819,9 @@ export function NaiaCommandCenter() {
     >
       <style>{`
         @keyframes naiaSpin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
-        @keyframes naiaBreath{0%,100%{transform:scale(.985)}50%{transform:scale(1.035)}}
         @keyframes naiaGlow{0%,100%{box-shadow:0 0 0 0 rgba(222,91,43,.38)}50%{box-shadow:0 0 0 16px rgba(222,91,43,0)}}
         @keyframes naiaIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
         @keyframes naiaDot{0%,80%,100%{opacity:.25}40%{opacity:1}}
-        @keyframes naiaPillAura{
-          0%,100%{box-shadow:0 0 0 3px rgba(222,91,43,.08),0 10px 28px rgba(222,91,43,.16),0 3px 10px rgba(46,36,23,.10)}
-          50%{box-shadow:0 0 0 7px rgba(222,91,43,.04),0 14px 36px rgba(222,91,43,.26),0 4px 14px rgba(46,36,23,.14)}
-        }
-        .naia-pill {
-          transition: transform .32s cubic-bezier(0.16,1,0.3,1), border-color .2s ease, background-color .2s ease !important;
-          will-change: transform, box-shadow !important;
-        }
-        .naia-pill:hover,.naia-pill:focus-visible {
-          transform: scale(1.04) translateY(-2px) !important;
-          border-color: #DE5B2B !important;
-          background: rgba(255,255,255,0.98) !important;
-          z-index: 20 !important;
-          position: relative !important;
-          outline:2px solid rgba(222,91,43,.25);
-          outline-offset:2px;
-        }
-        .naia-pill .naia-pill-name {
-          transition: color .2s ease !important;
-        }
-        .naia-pill:hover .naia-pill-name,.naia-pill:focus-visible .naia-pill-name {
-          color: #DE5B2B !important;
-        }
         .naia-rail-row{transition:background .15s}
         .naia-rail-row:hover{background:rgba(247,243,233,.95)!important}
         .naia-primary-btn{transition:background .2s,color .2s}
@@ -802,19 +830,15 @@ export function NaiaCommandCenter() {
         .naia-outline-btn:hover{border-color:#DE5B2B!important;color:#DE5B2B!important}
         .naia-main-voice-controls{display:none!important}
         .naia-cockpit-legacy{display:none!important}
-        .naia-home-mobile-agents{display:none}
-        .naia-mobile-value-chain{display:none}
         .naia-process-card{transition:transform .18s ease,border-color .18s ease,background .18s ease}
         .naia-process-card:hover{transform:translateY(-2px);border-color:#DE5B2B!important;background:#FBF7EC!important}
-        .naia-ring-trigger:focus-visible{outline:2px solid #DE5B2B;outline-offset:-8px}
         ::selection{background:#DE5B2B;color:#F4EFE3}
         ::-webkit-scrollbar{width:8px;height:8px}
         ::-webkit-scrollbar-thumb{background:rgba(62,49,32,.16);border-radius:99px}
         ::-webkit-scrollbar-track{background:transparent}
         input::placeholder,textarea::placeholder{color:rgba(62,49,32,.38)}
         @media (prefers-reduced-motion: reduce) {
-          .naia-pill,.naia-process-card{transition:none!important}
-          .naia-pill:hover,.naia-pill:focus-visible{animation:none!important;transform:none!important}
+          .naia-process-card{transition:none!important}
           [class*="animate-"]{animation-duration:.01ms!important;animation-iteration-count:1!important}
         }
         .naia-form-card {
@@ -887,35 +911,6 @@ export function NaiaCommandCenter() {
           display: none;
         }
         @media (max-width: 767px) {
-          .naia-home-shell {
-            height:auto!important;
-            min-height:100dvh!important;
-            overflow:auto!important;
-            padding:0 16px!important;
-          }
-          .naia-home-header {
-            padding-top:16px!important;
-          }
-          .naia-home-orbit {
-            display:none!important;
-          }
-          .naia-home-mobile-agents {
-            display:block!important;
-            flex:1;
-            padding:24px 0 12px;
-          }
-          .naia-mobile-value-chain {
-            display:grid!important;
-            gap:16px;
-            margin-top:34px;
-          }
-          .naia-home-footer {
-            grid-template-columns:1fr!important;
-            padding:16px 0 28px!important;
-          }
-          .naia-home-footer h1 {
-            font-size:42px!important;
-          }
           .naia-cockpit-shell {
             height: auto !important;
             min-height: 100dvh !important;
@@ -995,26 +990,50 @@ export function NaiaCommandCenter() {
       `}</style>
 
       {screen === "home" ? (
-        <NaiaHomeScreen
-          ringPhase={ringPhase}
-          heroRef={heroRef}
-          hoveredAgentId={hoveredAgentId}
-          setHoveredAgentId={setHoveredAgentId}
+        <NaiaRobotHome
+          activeAgentId={result ? selectedRailId : null}
+          actions={result?.actions.map((action) => (
+            <ActionCard
+              action={action}
+              disabled={isApplyingAction}
+              key={action.id}
+              onApply={(leadInput) => void executeAction(action, leadInput)}
+            />
+          ))}
+          answer={result?.response ?? ""}
+          command={command}
+          isListening={isListening}
+          isRunning={isRunning}
+          isTranscribing={isTranscribing}
+          micLevel={micLevel}
+          isSpeaking={isSpeaking}
+          isVoiceOn={isVoiceOn}
+          notice={notice}
+          onAgentClick={(id) => router.push(getNaiaAgent(id).route)}
+          onChangeCommand={setCommand}
           onEnterCockpit={() => setScreen("cockpit")}
-          onOpenAssistant={() =>
-            window.dispatchEvent(new Event("naia:open-assistant"))
-          }
-          onAgentClick={(id) => {
-            const agent = getNaiaAgent(id as NaiaAgentId);
-            if (agent.id === "naia") {
-              window.dispatchEvent(new Event("naia:open-assistant"));
-              return;
-            }
-            router.push(agent.route);
+          onOpenDashboard={() => router.push("/dashboard")}
+          onRunCommand={(nextCommand) => {
+            // Unlock audio during the click, before the answer arrives.
+            if (isVoiceOn) primeVoicePlayback();
+            speechAudioRef.current?.pause();
+            void runCommand(nextCommand, { speak: isVoiceOn });
           }}
-          voiceCatalog={voiceCatalog}
-          selectedVoiceId={selectedVoiceId}
-          onChangeVoice={changeVoice}
+          onStartVoice={() => {
+            speechAudioRef.current?.pause();
+            startVoiceControl();
+          }}
+          onStopSpeaking={() => speechAudioRef.current?.pause()}
+          onStopVoice={stopVoiceControl}
+          onToggleVoice={() => {
+            if (isVoiceOn) speechAudioRef.current?.pause();
+            setIsVoiceOn(!isVoiceOn);
+          }}
+          onOpenPage={(route) => router.push(route)}
+          previewLeads={previewLeads}
+          question={transcript}
+          questionId={questionId}
+          userName={userName}
         />
       ) : (
         <NaiaCockpitScreen
@@ -1048,8 +1067,6 @@ export function NaiaCommandCenter() {
     </div>
   );
 }
-
-// OrbitLines and ProcessLabels replaced by NaiaHomeScreen galaxy visualization.
 
 function ActionCard({
   action,
@@ -1423,32 +1440,6 @@ function LeadField({
 
 const RING_PAL = ["#DE5B2B", "#6E5A41", "#C7BFAC"] as const;
 
-const NAIA_ORBIT_SECTORS: Array<{
-  label: string;
-  start: number;
-  span: number;
-  agentIds: NaiaAgentId[];
-}> = [
-  {
-    label: "AVANT-VENTE",
-    start: -104,
-    span: 130,
-    agentIds: ["leads", "crm", "meetings", "proposals"],
-  },
-  {
-    label: "PROJECT MANAGEMENT",
-    start: 26,
-    span: 100,
-    agentIds: ["projects", "automations", "developer"],
-  },
-  {
-    label: "FONCTIONS SUPPORT",
-    start: 126,
-    span: 130,
-    agentIds: ["finance", "hr", "integrations", "settings"],
-  },
-];
-
 const COCKPIT_POLES: Array<{ label: string; ids: NaiaAgentId[] }> = [
   { label: "ORCHESTRATEUR", ids: ["naia"] },
   {
@@ -1464,106 +1455,6 @@ const COCKPIT_POLES: Array<{ label: string; ids: NaiaAgentId[] }> = [
     ids: ["finance", "hr", "integrations", "settings"],
   },
 ];
-
-// â”€â”€â”€ Orbit computation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-function computeOrbitNodes(R: number) {
-  const RX = R + 66,
-    RY = R + 52;
-  const out: Array<
-    NaiaAgent & { x: number; y: number; ang: number; pole: string }
-  > = [];
-  for (const s of NAIA_ORBIT_SECTORS) {
-    const agents = s.agentIds
-      .map((id) => naiaAgents.find((a) => a.id === id))
-      .filter(Boolean) as NaiaAgent[];
-    const pad = 17,
-      usable = s.span - pad * 2;
-    agents.forEach((agent, j) => {
-      const degA =
-        s.start +
-        pad +
-        (agents.length > 1 ? (usable * j) / (agents.length - 1) : usable / 2);
-      const ang = (degA * Math.PI) / 180;
-      out.push({
-        ...agent,
-        x: Math.round(Math.cos(ang) * RX),
-        y: Math.round(Math.sin(ang) * RY),
-        ang,
-        pole: s.label,
-      });
-    });
-  }
-  return out;
-}
-
-// â”€â”€â”€ NaiaRing â€” animated radial SVG â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-function NaiaRing({
-  W,
-  H,
-  phase,
-  speed = 36,
-}: {
-  W: number;
-  H: number;
-  phase: number;
-  speed?: number;
-}) {
-  const TAU = Math.PI * 2;
-  const cx = W / 2,
-    cy = H / 2;
-  const BX = W / 2 - 12,
-    BY = H / 2 - 12;
-  const n = Math.max(120, Math.min(230, Math.round((W + H) / 12)));
-  const sw = Math.max(1.2, Math.min(W, H) * 0.0062);
-  const rot = (phase * TAU) / Math.max(8, speed);
-  const lines: React.ReactElement[] = [];
-
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * TAU + rot;
-    const w1 =
-      Math.sin(a * 3 + 1.1 + phase * 0.8) * 0.055 +
-      Math.sin(a * 5 + 3.9 - phase * 0.5) * 0.035;
-    const w2 =
-      Math.sin(a * 3 + 2.7 - phase * 0.6) * 0.06 +
-      Math.sin(a * 7 + 0.6 + phase * 0.9) * 0.03;
-    const f1 = 0.56 + w1,
-      f2 = 0.92 + w2;
-    const d = (i % 2 ? 1 : -1) * (0.05 + 0.018 * Math.sin(phase * 1.3 + a * 4));
-    const x1 = cx + Math.cos(a) * BX * f1;
-    const y1 = cy + Math.sin(a) * BY * f1;
-    const x2 = cx + Math.cos(a + d) * BX * f2;
-    const y2 = cy + Math.sin(a + d) * BY * f2;
-    const deg = ((a * 360) / TAU + Math.sin(a * 9.3 + i) * 7 + 360) % 360;
-    let col: string = RING_PAL[0];
-    if (deg >= 80 && deg < 205) col = RING_PAL[2];
-    else if (deg >= 205 && deg < 318) col = RING_PAL[1];
-    lines.push(
-      <line
-        key={i}
-        x1={x1.toFixed(1)}
-        y1={y1.toFixed(1)}
-        x2={x2.toFixed(1)}
-        y2={y2.toFixed(1)}
-        stroke={col}
-        strokeWidth={sw}
-        strokeLinecap="round"
-      />,
-    );
-  }
-
-  return (
-    <svg
-      viewBox={`0 0 ${W} ${H}`}
-      width="100%"
-      height="100%"
-      style={{ display: "block", overflow: "visible" }}
-    >
-      <g>{lines}</g>
-    </svg>
-  );
-}
 
 // â”€â”€â”€ NaiaMiniOrb â€” 40px ring for the mic button â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
@@ -1618,677 +1509,6 @@ function NaiaMiniOrb({ listening }: { listening: boolean }) {
         {lines}
       </g>
     </svg>
-  );
-}
-
-// â”€â”€â”€ NaiaHomeScreen â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-function NaiaHomeScreen({
-  ringPhase,
-  heroRef,
-  hoveredAgentId,
-  setHoveredAgentId,
-  onEnterCockpit,
-  onOpenAssistant,
-  onAgentClick,
-  voiceCatalog,
-  selectedVoiceId,
-  onChangeVoice,
-}: {
-  ringPhase: number;
-  heroRef: React.RefObject<HTMLDivElement | null>;
-  hoveredAgentId: NaiaAgentId | null;
-  setHoveredAgentId: (id: NaiaAgentId | null) => void;
-  onEnterCockpit: () => void;
-  onOpenAssistant: () => void;
-  onAgentClick: (id: string) => void;
-  voiceCatalog: VoiceCatalog | null;
-  selectedVoiceId: string;
-  onChangeVoice: (voiceId: string) => void;
-}) {
-  const router = useRouter();
-  const [heroSize, setHeroSize] = useState({ w: 1280, h: 640 });
-
-  useEffect(() => {
-    const el = heroRef.current;
-    if (!el) return;
-    const update = () => setHeroSize({ w: el.clientWidth, h: el.clientHeight });
-    update();
-    const ro = new ResizeObserver(update);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [heroRef]);
-
-  const { w: hw, h: hh } = heroSize;
-  const R = Math.max(185, Math.min(hh / 2 - 132, hw / 2 - 215));
-  const ringD = R * 2;
-  const nodes = computeOrbitNodes(R);
-  const RW = R + 122;
-  const hoveredNode = hoveredAgentId
-    ? nodes.find((nd) => nd.id === hoveredAgentId)
-    : null;
-  const sectorLabels = NAIA_ORBIT_SECTORS.map((sector) => {
-    const midpoint = ((sector.start + sector.span / 2) * Math.PI) / 180;
-    return {
-      label: sector.label,
-      x: Math.cos(midpoint) * R * 0.42,
-      y: Math.sin(midpoint) * R * 0.42,
-    };
-  });
-
-  // Background SVG: wedge sectors + dashed divider lines + spoke lines to agents
-  const tints = [
-    "rgba(62,49,32,.022)",
-    "rgba(62,49,32,.055)",
-    "rgba(62,49,32,.038)",
-  ];
-  const wedges: React.ReactElement[] = [];
-  const secLines: React.ReactElement[] = [];
-  NAIA_ORBIT_SECTORS.forEach((s, si) => {
-    const a0 = (s.start * Math.PI) / 180;
-    const a1 = ((s.start + s.span) * Math.PI) / 180;
-    wedges.push(
-      <path
-        key={`w${si}`}
-        d={`M0,0 L${(Math.cos(a0) * RW).toFixed(1)},${(Math.sin(a0) * RW).toFixed(1)} A${RW} ${RW} 0 0 1 ${(Math.cos(a1) * RW).toFixed(1)},${(Math.sin(a1) * RW).toFixed(1)} Z`}
-        fill={tints[si]}
-        stroke="none"
-      />,
-    );
-    secLines.push(
-      <line
-        key={`sl${si}`}
-        x1="0"
-        y1="0"
-        x2={(Math.cos(a0) * RW).toFixed(1)}
-        y2={(Math.sin(a0) * RW).toFixed(1)}
-        stroke="rgba(62,49,32,.28)"
-        strokeWidth="1"
-        strokeDasharray="2 5"
-      />,
-    );
-  });
-  const agentLines = nodes.map((nd) => (
-    <line
-      key={nd.id}
-      x1="0"
-      y1="0"
-      x2={nd.x}
-      y2={nd.y}
-      stroke={hoveredAgentId === nd.id ? "#DE5B2B" : "rgba(62,49,32,.16)"}
-      strokeWidth={hoveredAgentId === nd.id ? "1.4" : "1"}
-    />
-  ));
-
-  return (
-    <div
-      className="naia-home-shell"
-      style={{
-        height: "100vh",
-        display: "flex",
-        flexDirection: "column",
-        padding: "0 44px",
-        overflow: "hidden",
-        position: "relative",
-      }}
-    >
-      {/* ── Header ── */}
-      <div
-        className="naia-home-header"
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          paddingTop: 26,
-          fontSize: 11,
-          color: "#4A3B26",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              fontWeight: 600,
-              letterSpacing: ".01em",
-              fontSize: 14,
-            }}
-          >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src="/brand/naia-os-q.png"
-              alt="Q"
-              style={{
-                width: 16,
-                height: 16,
-                display: "block",
-                borderRadius: "50%",
-              }}
-            />
-            Qarizmi
-          </div>
-          <button
-            onClick={() => router.push("/dashboard")}
-            style={{
-              fontFamily: "ui-monospace,'SF Mono',Menlo,monospace",
-              fontSize: 10,
-              fontWeight: 600,
-              color: "#6E5F49",
-              background: "rgba(62,49,32,.05)",
-              border: "1px solid rgba(62,49,32,.12)",
-              borderRadius: 99,
-              padding: "4px 10px",
-              cursor: "pointer",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              transition: "all .15s",
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = "#2E2417";
-              e.currentTarget.style.color = "#F4EFE3";
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = "rgba(62,49,32,.05)";
-              e.currentTarget.style.color = "#6E5F49";
-            }}
-          >
-            {"\u2190 Dashboard"}
-          </button>
-        </div>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "flex-end",
-            alignItems: "center",
-          }}
-        >
-          <div
-            className="naia-main-voice-controls"
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              gap: 4,
-              alignItems: "flex-end",
-            }}
-          >
-            <label
-              style={{
-                fontSize: 10,
-                fontWeight: 600,
-                color: "#6E5F49",
-                textTransform: "uppercase",
-                letterSpacing: "0.05em",
-              }}
-            >
-              Voix de l&apos;OS
-            </label>
-            {voiceCatalog?.voices && voiceCatalog.voices.length > 0 ? (
-              <select
-                value={selectedVoiceId}
-                onChange={(e) => onChangeVoice(e.target.value)}
-                style={{
-                  fontFamily: "inherit",
-                  fontSize: 11,
-                  fontWeight: 500,
-                  color: "#4A3B26",
-                  background: "rgba(62,49,32,.05)",
-                  border: "1px solid rgba(62,49,32,.15)",
-                  borderRadius: 99,
-                  padding: "5px 24px 5px 12px",
-                  outline: "none",
-                  cursor: "pointer",
-                  maxWidth: 160,
-                  transition: "all .15s",
-                  appearance: "none",
-                  WebkitAppearance: "none",
-                  backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%238A7A5F' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")`,
-                  backgroundRepeat: "no-repeat",
-                  backgroundPosition: "right 8px center",
-                }}
-              >
-                {voiceCatalog.voices.map((voice) => (
-                  <option
-                    key={voice.voiceId}
-                    value={voice.voiceId}
-                    style={{ background: "#EAE3D3", color: "#3A2E1E" }}
-                  >
-                    {voice.name}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <div style={{ fontSize: 11, color: "#6E5F49" }}>
-                Chargement...
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* ── Hero zone ── */}
-      <div
-        className="naia-home-orbit"
-        ref={heroRef}
-        style={{
-          flex: 1,
-          position: "relative",
-          minHeight: 440,
-          margin: "0 -44px",
-        }}
-      >
-        {/* Background SVG */}
-        <div style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
-          <svg
-            viewBox={`${-hw / 2} ${-hh / 2} ${hw} ${hh}`}
-            width="100%"
-            height="100%"
-            style={{ display: "block", overflow: "visible" }}
-          >
-            <g>
-              {/* Rotating background group */}
-              <g transform={`rotate(${(ringPhase * 1.5) % 360})`}>
-                {wedges}
-                {secLines}
-              </g>
-              {/* Static lines connecting to agent pills */}
-              {agentLines}
-            </g>
-          </svg>
-        </div>
-
-        <div
-          aria-hidden="true"
-          style={{
-            left: "50%",
-            pointerEvents: "none",
-            position: "absolute",
-            top: "50%",
-          }}
-        >
-          {sectorLabels.map((sector) => (
-            <span
-              key={sector.label}
-              style={{
-                background: "rgba(244,239,227,.94)",
-                border: "1px solid rgba(62,49,32,.1)",
-                borderRadius: 99,
-                color: "#4A3B26",
-                fontFamily: "ui-monospace,'SF Mono',Menlo,monospace",
-                fontSize: 9,
-                fontWeight: 700,
-                left: sector.x,
-                letterSpacing: ".08em",
-                padding: "4px 7px",
-                position: "absolute",
-                textTransform: "uppercase",
-                top: sector.y,
-                transform: "translate(-50%,-50%)",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {sector.label}
-            </span>
-          ))}
-        </div>
-
-        {/* Clickable ring */}
-        <button
-          aria-label="Ouvrir l'assistant généraliste NAIA"
-          className="naia-ring-trigger"
-          onClick={onOpenAssistant}
-          title="Ouvrir l'assistant NAIA"
-          style={{
-            background: "transparent",
-            border: 0,
-            cursor: "pointer",
-            inset: 0,
-            padding: 0,
-            position: "absolute",
-          }}
-          type="button"
-        >
-          <div
-            style={{
-              position: "absolute",
-              left: "50%",
-              top: "50%",
-              transform: "translate(-50%,-50%)",
-              width: ringD,
-              height: ringD,
-            }}
-          >
-            <div
-              style={{
-                width: "100%",
-                height: "100%",
-                animation: "naiaBreath 7s ease-in-out infinite",
-              }}
-            >
-              <NaiaRing W={ringD} H={ringD} phase={ringPhase} />
-            </div>
-          </div>
-        </button>
-
-        {/* Agent hover info at ring center */}
-        {hoveredNode && (
-          <div
-            style={{
-              position: "absolute",
-              left: "50%",
-              top: "50%",
-              transform: "translate(-50%,-50%)",
-              width: 184,
-              textAlign: "center",
-              pointerEvents: "none",
-              animation: "naiaIn .18s ease",
-            }}
-          >
-            <div
-              style={{ fontSize: 15, fontWeight: 700, letterSpacing: "-.01em" }}
-            >
-              {hoveredNode.name}
-            </div>
-            <div
-              style={{
-                fontFamily: "ui-monospace,'SF Mono',Menlo,monospace",
-                fontSize: 9,
-                letterSpacing: ".16em",
-                textTransform: "uppercase",
-                color: "#6E5F49",
-                marginTop: 3,
-              }}
-            >
-              {hoveredNode.role}
-            </div>
-            <div
-              style={{
-                fontFamily: "ui-monospace,'SF Mono',Menlo,monospace",
-                fontSize: 8.5,
-                letterSpacing: ".18em",
-                marginTop: 8,
-                color: hoveredNode.status === "live" ? "#47602D" : "#7A5715",
-              }}
-            >
-              {hoveredNode.status === "live" ? "\u25cf LIVE" : "\u25cf GUARDED"}
-            </div>
-          </div>
-        )}
-
-        {/* Agent nodes (origin = ring center) */}
-        <div style={{ position: "absolute", left: "50%", top: "50%" }}>
-          {nodes.map((nd) => (
-            <div
-              key={nd.id}
-              style={{
-                position: "absolute",
-                left: nd.x,
-                top: nd.y,
-                transform: "translate(-50%,-50%)",
-              }}
-            >
-              <button
-                aria-label={`Ouvrir ${nd.name}, ${nd.role}`}
-                className="naia-pill"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onAgentClick(nd.id);
-                }}
-                onMouseEnter={() => setHoveredAgentId(nd.id as NaiaAgentId)}
-                onMouseLeave={() => setHoveredAgentId(null)}
-                onFocus={() => setHoveredAgentId(nd.id as NaiaAgentId)}
-                onBlur={() => setHoveredAgentId(null)}
-                style={{
-                  cursor: "pointer",
-                  textAlign: "center",
-                  padding: "7px 12px",
-                  borderRadius: 9,
-                  border: "1px solid rgba(62,49,32,.10)",
-                  background: "rgba(237,231,217,.94)",
-                  color: "inherit",
-                  font: "inherit",
-                  minHeight: 44,
-                }}
-                type="button"
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                    justifyContent: "center",
-                  }}
-                >
-                  <span
-                    style={{
-                      width: 5,
-                      height: 5,
-                      borderRadius: "50%",
-                      flexShrink: 0,
-                      background: nd.status === "live" ? "#47602D" : "#7A5715",
-                      display: "inline-block",
-                    }}
-                  />
-                  <span
-                    className="naia-pill-name"
-                    style={{
-                      fontSize: 13.5,
-                      fontWeight: 600,
-                      letterSpacing: "-.01em",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {nd.name}
-                  </span>
-                </div>
-                <div
-                  style={{
-                    fontSize: 10,
-                    color: "#6E5F49",
-                    marginTop: 2,
-                    letterSpacing: ".02em",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {nd.role}
-                </div>
-              </button>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <div className="naia-home-mobile-agents">
-        <div
-          style={{
-            color: "#6E5F49",
-            fontFamily: "ui-monospace,'SF Mono',Menlo,monospace",
-            fontSize: 10,
-            letterSpacing: ".16em",
-            marginBottom: 12,
-            textTransform: "uppercase",
-          }}
-        >
-          Chaîne de valeur Qarizmi
-        </div>
-        <label
-          style={{
-            color: "#4A3B26",
-            display: "grid",
-            fontSize: 12,
-            fontWeight: 600,
-            gap: 7,
-          }}
-        >
-          Ouvrir un agent
-          <select
-            defaultValue=""
-            onChange={(event) => {
-              if (event.target.value) onAgentClick(event.target.value);
-            }}
-            style={{
-              background: "#F5F0E4",
-              border: "1px solid rgba(62,49,32,.2)",
-              borderRadius: 7,
-              color: "#3A2E1E",
-              font: "inherit",
-              minHeight: 44,
-              padding: "9px 11px",
-              width: "100%",
-            }}
-          >
-            <option disabled value="">
-              Choisir un module
-            </option>
-            {NAIA_ORBIT_SECTORS.flatMap((sector) =>
-              sector.agentIds.map((id) => {
-                const agent = getNaiaAgent(id);
-                return (
-                  <option key={agent.id} value={agent.id}>
-                    {agent.name} · {agent.role}
-                  </option>
-                );
-              }),
-            )}
-          </select>
-        </label>
-        <button
-          className="naia-primary-btn"
-          onClick={onOpenAssistant}
-          style={{
-            background: "#2E2417",
-            border: "none",
-            borderRadius: 99,
-            color: "#F4EFE3",
-            cursor: "pointer",
-            font: "inherit",
-            fontSize: 13,
-            fontWeight: 600,
-            marginTop: 14,
-            minHeight: 44,
-            padding: "10px 18px",
-            width: "100%",
-          }}
-          type="button"
-        >
-          Parler à NAIA
-        </button>
-        <div aria-hidden="true" className="naia-mobile-value-chain">
-          {NAIA_ORBIT_SECTORS.map((sector, sectorIndex) => (
-            <div
-              key={sector.label}
-              style={{
-                borderTop: `2px solid ${RING_PAL[sectorIndex]}`,
-                paddingTop: 9,
-              }}
-            >
-              <div
-                style={{
-                  alignItems: "center",
-                  display: "flex",
-                  justifyContent: "space-between",
-                }}
-              >
-                <span
-                  style={{
-                    color: "#4A3B26",
-                    fontFamily: "ui-monospace,'SF Mono',Menlo,monospace",
-                    fontSize: 9,
-                    fontWeight: 700,
-                    letterSpacing: ".12em",
-                  }}
-                >
-                  {sector.label}
-                </span>
-                <span
-                  style={{
-                    color: "#6E5F49",
-                    fontSize: 10,
-                  }}
-                >
-                  {sector.agentIds.length} agents
-                </span>
-              </div>
-              <div
-                style={{
-                  color: "#6E5F49",
-                  display: "flex",
-                  flexWrap: "wrap",
-                  fontSize: 11,
-                  gap: "4px 8px",
-                  lineHeight: 1.6,
-                  marginTop: 5,
-                }}
-              >
-                {sector.agentIds.map((id, index) => (
-                  <span key={id}>
-                    {getNaiaAgent(id).name}
-                    {index < sector.agentIds.length - 1 ? "  →" : ""}
-                  </span>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* ── Footer ── */}
-      <div
-        className="naia-home-footer"
-        style={{
-          display: "grid",
-          gridTemplateColumns: "1fr auto 1fr",
-          alignItems: "end",
-          gap: 24,
-          padding: "6px 2px 36px",
-        }}
-      >
-        <div />
-        <div style={{ textAlign: "center" }}>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: "clamp(44px,6.5vw,80px)",
-              fontWeight: 500,
-              letterSpacing: "-.045em",
-              lineHeight: 0.95,
-              color: "#46351A",
-            }}
-          >
-            Meet NAIA
-          </h1>
-          <div
-            style={{
-              marginTop: 20,
-              display: "flex",
-              justifyContent: "center",
-              alignItems: "center",
-              marginBottom: 12,
-            }}
-          >
-            <button
-              onClick={onEnterCockpit}
-              className="naia-primary-btn"
-              style={{
-                font: "inherit",
-                fontSize: 13,
-                fontWeight: 600,
-                background: "#2E2417",
-                color: "#F4EFE3",
-                border: "none",
-                borderRadius: 99,
-                padding: "11px 26px",
-                cursor: "pointer",
-              }}
-            >
-              Entrer dans le cockpit
-            </button>
-          </div>
-        </div>
-        <div />
-      </div>
-    </div>
   );
 }
 

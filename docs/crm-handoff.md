@@ -252,8 +252,10 @@ Safe defaults:
 - Create Drive client folders through the organization service account under
   the cofounders shared-drive `clients` folder (`MAYA_DRIVE_OUTPUT_FOLDER_ID`),
   one folder per client company — not the earlier shared Hamza folder and not
-  per-lead folders. Keep pitch and proposal IP scoped to co-founder access:
-  `/proposals` and `/dashboard/drives` are owner-only.
+  per-lead folders. Pitch and proposal surfaces follow organization membership:
+  `/proposals` and `/dashboard/drives` are open to every organization role
+  since `20261103140000_open_meetings_and_docs_generator_to_all_roles.sql`,
+  which also opens Meetings and Maya RLS to any organization member.
 - Keep provider actions such as email, WhatsApp, Google Drive, Calendar sync,
   and delete flows behind a human approval foundation.
 - Treat `viewer` as read-only. CRM insert/update policies use
@@ -262,8 +264,8 @@ Safe defaults:
 
 ## Meeting Intelligence handoff
 
-- `meeting-booked` leads with a date are synchronized into `meetings` by the database trigger in `20260717090000_meeting_intelligence.sql`; do not add channel-specific meeting creation code. These historical CRM-backed workspaces are retained for their private outputs but are intentionally hidden from the focused capture selector; this UI change deletes no CRM or meeting row.
-- `/meetings` is an Ali/Nabil-only focus route without the application shell, sidebar or floating assistant. It offers only the acting founder's Calendar events for the current `Africa/Casablanca` day plus an explicit "Nouveau meeting" path for appointments outside Calendar or when Google is unavailable.
+- `meeting-booked` leads with a date are synchronized into `meetings` by the database trigger in `20260717090000_meeting_intelligence.sql`; do not add channel-specific meeting creation code. `/meetings` lists these workspaces for leads that are still `meeting-booked`, readable by the user, and dated within the next seven days.
+- `/meetings` is a focus route, open to every organization role, without the application shell, sidebar or floating assistant. Its seven-day `Africa/Casablanca` agenda merges the acting user's Calendar events with booked leads, lists a synced lead once, and keeps an explicit "Nouveau meeting" path.
 - A Calendar workspace is created lazily only after the selected event is re-read server-side through the acting founder's own connection. Migration `20260810104030_meeting_calendar_focus.sql` adds a partial unique index on `(organization_id, calendar_event_id)` for non-null `google-calendar` rows so double clicks and concurrent founder sessions cannot create duplicates; it does not touch CRM-backed rows.
 - Recording and transcript data are founder-only. Intern/member CRM screens must not query `meeting_outputs`, `meeting_assets`, or `meeting-recordings`.
 - The capture UI may prefill title, time, attendees and the Meet link from the acting founder's Calendar event, but it must never start the microphone automatically. The consent checkbox is intentionally absent because the founder informs participants systematically; the explicit start action is the capture boundary.
@@ -309,9 +311,8 @@ stored CRM URL when resolving a destination.
 To activate pitch copying, independently review and download the native Teaser
 without editing it, calculate its digest locally with
 `shasum -a 256 <approved-teaser.pptx>`, then set the lowercase result as the
-server-only `MAYA_PITCH_TEMPLATE_SHA256`. The read-only Drive capture verified
-on 2026-08-09 is
-`7e499cb1dcfb92167cf223f6e1ef91a5bb3167c62c3524998b7354f32a5f03ab`.
+server-only `MAYA_PITCH_TEMPLATE_SHA256`. The real digest is kept only in the
+deployment environment (Vercel), never in the repository.
 Never derive or update that value from an automatic generation request. Changing
 the Drive file requires a fresh human review and a deliberate digest rotation;
 leaving the variable blank keeps both the queue and the write action blocked.
@@ -450,6 +451,8 @@ The following features and security updates have been successfully implemented:
 
 - **AI Extraction** : Implemented natural language lead note parsing using Groq AI.
 - **Audio Transcription** : Implemented user audio voice recording transcription using Groq Whisper (`whisper-large-v3`).
+- **NAIA quick answers** : `src/features/naia/quick-answers.ts` answers CRM lists from the visible leads without an LLM, and page requests return `navigateTo` from `/api/naia/orchestrate` for the web client to open.
+- **Projects and client documents** : `/projects` and `/proposals` reuse `fetchLeadsAction`, `fetchTasksAction` and the task write actions. A won lead is a project; tasks of kind `lead-next-action` are excluded from its steps.
 - **Security Check** : Secured the transcription API route with explicit Supabase session authentication and a maximum audio file size limit of 10MB to prevent denial of service / abuse.
 
 ### 3. Notification Engine & RLS Policies

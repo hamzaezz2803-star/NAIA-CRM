@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useRouter } from "next/navigation";
 import {
   CheckCircle2,
   Loader2,
@@ -23,7 +24,9 @@ import { useNaiaPageContext } from "./naia-page-context";
 import type { NaiaActionDraft, NaiaOrchestrationResult } from "./orchestrator";
 import { formatNaiaPageContextLabel } from "./page-context";
 import {
+  describeMicrophoneError,
   createVoiceSilenceDetector,
+  VOICE_MICROPHONE_CONSTRAINTS,
   playElevenLabsVoice,
   primeVoicePlayback,
   type VoicePlaybackHandle,
@@ -189,6 +192,7 @@ const PANEL_CSS = `
 `;
 
 export function NaiaFloatingAssistant() {
+  const router = useRouter();
   const [command, setCommand] = useState("");
   const [result, setResult] = useState<ApiResult | null>(null);
   const [conversation, setConversation] = useState<ConversationMessage[]>([]);
@@ -455,6 +459,7 @@ export function NaiaFloatingAssistant() {
         return Array.from(byId.values());
       });
       if (options.speak) speakText(payload.response);
+      if (payload.navigateTo) router.push(payload.navigateTo);
     } catch {
       setNotice("NAIA n'a pas pu terminer l'orchestration.");
     } finally {
@@ -605,7 +610,9 @@ export function NaiaFloatingAssistant() {
 
   const startMediaRecorderControl = async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia(
+        VOICE_MICROPHONE_CONSTRAINTS,
+      );
       const mimeType = getPreferredAudioMimeType();
       const recorder = new MediaRecorder(
         stream,
@@ -665,9 +672,9 @@ export function NaiaFloatingAssistant() {
           recorder.stop();
         }
       }, VOICE_RECORDING_MAX_MS);
-    } catch {
+    } catch (error) {
       setIsListening(false);
-      setNotice("Microphone indisponible ou permission refus\u00e9e.");
+      setNotice(describeMicrophoneError(error));
     }
   };
 
@@ -693,6 +700,12 @@ export function NaiaFloatingAssistant() {
             "Groq Whisper n'est pas configur\u00e9. J'active la voix navigateur.",
           );
           startBrowserSpeechControl();
+          return;
+        }
+
+        if (payload.mode === "no-speech") {
+          setTranscript("");
+          setNotice("Je n'ai pas entendu ta voix. Rapproche-toi du micro.");
           return;
         }
 

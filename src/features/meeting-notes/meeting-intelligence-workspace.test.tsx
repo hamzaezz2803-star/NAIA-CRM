@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { MeetingIntelligenceState } from "./contracts";
@@ -36,10 +42,6 @@ vi.mock("./actions", () => ({
   syncGeminiMeetingNotesAction: mocks.syncGeminiMeetingNotesAction,
 }));
 
-vi.mock("./calendar-day", () => ({
-  isMeetingOnDay: () => true,
-}));
-
 vi.mock("@/platform/auth/supabase-client", () => ({
   createBrowserSupabaseClient: () => ({
     storage: { from: mocks.storageFrom },
@@ -70,6 +72,13 @@ const baseState: MeetingIntelligenceState = {
   ],
   organizationId,
 };
+
+function openAgendaMeeting(name: RegExp) {
+  const agenda = screen.getByRole("navigation", {
+    name: "Agenda des meetings",
+  });
+  fireEvent.click(within(agenda).getByRole("button", { name }));
+}
 
 describe("MeetingIntelligenceWorkspace", () => {
   beforeEach(() => {
@@ -705,7 +714,7 @@ describe("MeetingIntelligenceWorkspace", () => {
     expect(mocks.remove).not.toHaveBeenCalled();
   });
 
-  it("shows only today's Calendar choices in focus mode and removes the recording chrome", async () => {
+  it("lists the agenda in focus mode without unlisted CRM workspaces and removes the recording chrome", async () => {
     mocks.openMeetingWorkspaceAction.mockResolvedValueOnce({
       meeting: {
         attendees: [{ displayName: "Sara Benali", email: "sara@client.com" }],
@@ -733,26 +742,25 @@ describe("MeetingIntelligenceWorkspace", () => {
           },
         ]}
         initialState={baseState}
+        renderedAt="2026-08-10T08:30:00.000Z"
         variant="focus"
       />,
     );
 
     expect(
-      screen.queryByRole("option", { name: /Meeting HPS/i }),
+      screen.queryByRole("button", { name: /Meeting HPS/i }),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("option", { name: /Point client du jour/i }),
+      screen.getByRole("button", { name: /Point client du jour/i }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("option", { name: "Nouveau meeting" }),
+      screen.getByRole("button", { name: "Nouveau meeting" }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Ouvrir les comptes rendus" }),
     ).toHaveAttribute("href", "/meetings/history");
 
-    fireEvent.change(screen.getByLabelText("Meeting du jour"), {
-      target: { value: "calendar-event-focus" },
-    });
+    openAgendaMeeting(/Point client du jour/);
 
     await waitFor(() =>
       expect(mocks.openMeetingWorkspaceAction).toHaveBeenCalledWith({
@@ -780,6 +788,35 @@ describe("MeetingIntelligenceWorkspace", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("opens a lead's meeting from its CRM workspace without calling Google", async () => {
+    render(
+      <MeetingIntelligenceWorkspace
+        calendarUnavailable
+        initialState={baseState}
+        leadMeetings={[
+          {
+            companyName: "HPS",
+            leadId: "55555555-5555-4555-8555-555555555555",
+            startsAt: "2026-07-18T10:00:00.000Z",
+            topic: "Meeting HPS",
+          },
+        ]}
+        renderedAt="2026-07-18T08:00:00.000Z"
+        variant="focus"
+      />,
+    );
+
+    expect(
+      screen.getByText(/Google Calendar ne répond pas/),
+    ).toBeInTheDocument();
+    openAgendaMeeting(/Meeting HPS/);
+
+    expect(await screen.findByLabelText("Titre du meeting")).toHaveValue(
+      "Meeting HPS",
+    );
+    expect(mocks.openMeetingWorkspaceAction).not.toHaveBeenCalled();
+  });
+
   it("creates a manual meeting only after the founder fills its details", async () => {
     mocks.openMeetingWorkspaceAction.mockResolvedValueOnce({
       meeting: {
@@ -797,9 +834,9 @@ describe("MeetingIntelligenceWorkspace", () => {
     render(
       <MeetingIntelligenceWorkspace initialState={baseState} variant="focus" />,
     );
-    fireEvent.change(screen.getByLabelText("Meeting du jour"), {
-      target: { value: "manual" },
-    });
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Nouveau meeting" })[0],
+    );
     fireEvent.change(screen.getByPlaceholderText("Titre du meeting"), {
       target: { value: "Point Qarizmi" },
     });
@@ -852,14 +889,12 @@ describe("MeetingIntelligenceWorkspace", () => {
       />,
     );
 
-    const selector = screen.getByLabelText("Meeting du jour");
-    fireEvent.change(selector, { target: { value: "calendar-event-retry" } });
+    openAgendaMeeting(/Meeting à réessayer/);
     expect(
       await screen.findByText("Google temporairement indisponible"),
     ).toBeInTheDocument();
-    expect(selector).toHaveValue("");
 
-    fireEvent.change(selector, { target: { value: "calendar-event-retry" } });
+    openAgendaMeeting(/Meeting à réessayer/);
     expect(await screen.findByLabelText("Notes")).toBeInTheDocument();
     expect(mocks.openMeetingWorkspaceAction).toHaveBeenCalledTimes(2);
   });
@@ -906,18 +941,14 @@ describe("MeetingIntelligenceWorkspace", () => {
         variant="focus"
       />,
     );
-    fireEvent.change(screen.getByLabelText("Meeting du jour"), {
-      target: { value: "calendar-event-one" },
-    });
+    openAgendaMeeting(/Premier meeting/);
     await screen.findByLabelText("Notes");
     mocks.saveMeetingCaptureDraftAction.mockClear();
     fireEvent.change(screen.getByLabelText("Notes"), {
       target: { value: "Dernières notes juste avant le changement" },
     });
 
-    fireEvent.change(screen.getByLabelText("Meeting du jour"), {
-      target: { value: "calendar-event-two" },
-    });
+    openAgendaMeeting(/Deuxième meeting/);
     await new Promise((resolve) => window.setTimeout(resolve, 1_350));
 
     expect(mocks.saveMeetingCaptureDraftAction).not.toHaveBeenCalledWith(
@@ -984,9 +1015,7 @@ describe("MeetingIntelligenceWorkspace", () => {
         variant="focus"
       />,
     );
-    fireEvent.change(screen.getByLabelText("Meeting du jour"), {
-      target: { value: "calendar-event-focus" },
-    });
+    openAgendaMeeting(/Point client du jour/);
     await screen.findByLabelText("Notes");
 
     fireEvent.click(
@@ -1056,9 +1085,7 @@ describe("MeetingIntelligenceWorkspace", () => {
       />,
     );
 
-    fireEvent.change(screen.getByLabelText("Meeting du jour"), {
-      target: { value: "calendar-event-processing" },
-    });
+    openAgendaMeeting(/Point client en traitement/);
     await screen.findByLabelText("Notes");
 
     expect(
