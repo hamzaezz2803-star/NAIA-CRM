@@ -2,10 +2,11 @@ import { CRM_TIME_ZONE, zonedLocalTimeToUtc } from "@/features/crm/date-time";
 
 export const MEETING_TIME_ZONE = CRM_TIME_ZONE;
 
-export function getMeetingDayBounds(now = new Date()) {
+/** Bounds covering `days` full Casablanca days, starting with today. */
+export function getMeetingDayBounds(now = new Date(), days = 1) {
   const current = getZonedDateParts(now);
   const nextDate = new Date(
-    Date.UTC(current.year, current.month - 1, current.day + 1),
+    Date.UTC(current.year, current.month - 1, current.day + days),
   );
 
   return {
@@ -27,14 +28,14 @@ export function getMeetingDayBounds(now = new Date()) {
   };
 }
 
-export function isMeetingOnDay(value: string | undefined, now = new Date()) {
-  if (!value) return false;
-  const targetDateKey = getMeetingDayBounds(now).dateKey;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value === targetDateKey;
+/** Casablanca calendar day (YYYY-MM-DD) of a timestamp or all-day date. */
+export function meetingDateKey(value?: string) {
+  if (!value) return undefined;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
 
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return false;
-  return formatDateKey(getZonedDateParts(date)) === targetDateKey;
+  if (Number.isNaN(date.getTime())) return undefined;
+  return formatDateKey(getZonedDateParts(date));
 }
 
 function getZonedDateParts(value: Date) {

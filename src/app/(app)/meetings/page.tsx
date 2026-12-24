@@ -1,8 +1,14 @@
 import { AlertCircle, ArrowLeft } from "lucide-react";
 import Link from "next/link";
 
+import { fetchLeadsAction } from "@/features/crm/actions";
 import { canUseMeetingNotesEmail } from "@/features/meeting-notes/access-policy";
 import { fetchMeetingIntelligenceAction } from "@/features/meeting-notes/actions";
+import {
+  type LeadMeeting,
+  MEETING_AGENDA_DAYS,
+  selectLeadMeetings,
+} from "@/features/meeting-notes/agenda";
 import { getMeetingDayBounds } from "@/features/meeting-notes/calendar-day";
 import type { MeetingIntelligenceState } from "@/features/meeting-notes/contracts";
 import { MeetingIntelligenceWorkspace } from "@/features/meeting-notes/meeting-intelligence-workspace";
@@ -12,24 +18,31 @@ import {
   type GoogleCalendarEventSummary,
 } from "@/platform/integrations/google-workspace";
 
-async function fetchTodayGoogleCalendarEvents(): Promise<{
+type AgendaBounds = { timeMax: string; timeMin: string };
+
+async function fetchGoogleCalendarEvents(bounds: AgendaBounds): Promise<{
   events: GoogleCalendarEventSummary[];
   unavailable: boolean;
 }> {
   try {
-    const { timeMax, timeMin } = getMeetingDayBounds();
     return {
-      events: await listGoogleCalendarEvents({
-        maxResults: 50,
-        timeMax,
-        timeMin,
-      }),
+      events: await listGoogleCalendarEvents({ maxResults: 50, ...bounds }),
       unavailable: false,
     };
   } catch {
-    // A missing or temporarily unavailable Google connection must not block a
-    // manual meeting, but it must remain distinguishable from an empty day.
+    // A missing or temporarily unavailable Google connection must not block
+    // CRM or manual meetings, but it must remain distinguishable from an
+    // empty agenda.
     return { events: [], unavailable: true };
+  }
+}
+
+async function fetchLeadMeetings(bounds: AgendaBounds): Promise<LeadMeeting[]> {
+  try {
+    return selectLeadMeetings(await fetchLeadsAction(), bounds);
+  } catch (error) {
+    console.error("Meetings page: CRM leads unavailable", error);
+    return [];
   }
 }
 
@@ -73,8 +86,12 @@ export default async function MeetingsPage() {
     );
   }
 
-  const [calendar, meetingIntelligence] = await Promise.all([
-    fetchTodayGoogleCalendarEvents(),
+  const now = new Date();
+  const { timeMax, timeMin } = getMeetingDayBounds(now, MEETING_AGENDA_DAYS);
+  const bounds = { timeMax, timeMin };
+  const [calendar, leadMeetings, meetingIntelligence] = await Promise.all([
+    fetchGoogleCalendarEvents(bounds),
+    fetchLeadMeetings(bounds),
     fetchFounderMeetingIntelligence(),
   ]);
 
@@ -83,6 +100,8 @@ export default async function MeetingsPage() {
       calendarEvents={calendar.events}
       calendarUnavailable={calendar.unavailable}
       initialState={meetingIntelligence}
+      leadMeetings={leadMeetings}
+      renderedAt={now.toISOString()}
       variant="focus"
     />
   );

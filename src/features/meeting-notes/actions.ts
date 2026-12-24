@@ -31,6 +31,7 @@ import {
   meetingStructuredOutputSchema,
   recordingManifestSchema,
 } from "./contracts";
+import { MEETING_AGENDA_DAYS } from "./agenda";
 import { getMeetingDayBounds } from "./calendar-day";
 import { archiveMeetingOutput } from "./drive";
 import {
@@ -341,7 +342,10 @@ export async function openMeetingWorkspaceAction(rawInput: unknown) {
       };
     }
 
-    const { timeMax, timeMin } = getMeetingDayBounds();
+    const { timeMax, timeMin } = getMeetingDayBounds(
+      new Date(),
+      MEETING_AGENDA_DAYS,
+    );
     const events = await listGoogleCalendarEvents(
       {
         maxResults: 50,
@@ -358,7 +362,9 @@ export async function openMeetingWorkspaceAction(rawInput: unknown) {
       (candidate) => candidate.id === input.calendarEventId,
     );
     if (!event) {
-      throw new Error("Ce meeting n'est pas dans votre agenda Google du jour.");
+      throw new Error(
+        "Ce meeting n'est pas dans votre agenda Google des 7 prochains jours.",
+      );
     }
 
     const attendees = (event.attendees ?? [])
