@@ -742,6 +742,7 @@ describe("MeetingIntelligenceWorkspace", () => {
           },
         ]}
         initialState={baseState}
+        renderedAt="2026-08-10T08:30:00.000Z"
         variant="focus"
       />,
     );

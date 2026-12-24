@@ -12,6 +12,8 @@ import {
 } from "./agenda";
 import { meetingDateKey } from "./calendar-day";
 
+const PRIMARY_ACTION =
+  "h-11 border-transparent bg-[var(--maison-brass)] normal-case tracking-normal text-[var(--maison-brass-text)] dark:bg-[var(--maison-brass)] dark:text-[var(--maison-brass-text)]";
 const FOCUS_RING =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--maison-brass)]";
 
@@ -122,7 +124,7 @@ function AgendaRow({
       aria-current={isSelected ? "true" : undefined}
       className={`grid w-full grid-cols-[3.25rem_minmax(0,1fr)] gap-3 rounded-lg px-3 py-2.5 text-left transition-colors disabled:cursor-not-allowed ${FOCUS_RING} ${
         isSelected
-          ? "bg-[var(--maison-sidebar)] text-white"
+          ? "bg-[var(--maison-sidebar)] text-white dark:bg-[var(--maison-border)] dark:text-[var(--maison-text-primary)]"
           : "text-[var(--maison-text-primary)] hover:bg-[var(--maison-border-subtle)] disabled:opacity-60"
       }`}
       disabled={disabled}
@@ -144,7 +146,7 @@ function AgendaRow({
           <span
             className={`mt-0.5 block truncate text-xs ${
               isSelected
-                ? "text-white/75"
+                ? "text-white/75 dark:text-[var(--maison-text-secondary)]"
                 : "text-[var(--maison-text-secondary)]"
             }`}
           >
@@ -200,7 +202,7 @@ export function NextMeetingPanel({
           Calendar apparaissent ici sept jours à l&apos;avance.
         </p>
         <Button
-          className="mt-7 h-11 self-start normal-case tracking-normal"
+          className={`mt-7 self-start ${PRIMARY_ACTION}`}
           onClick={onCreate}
         >
           <CalendarPlus aria-hidden="true" className="h-4 w-4" />
@@ -245,7 +247,7 @@ export function NextMeetingPanel({
       </dl>
       <div className="mt-9 flex flex-wrap gap-3">
         <Button
-          className="h-11 normal-case tracking-normal"
+          className={PRIMARY_ACTION}
           disabled={disabled}
           onClick={() => onSelect(next.id)}
         >

@@ -1339,7 +1339,7 @@ export function MeetingIntelligenceWorkspace({
                   className="h-11 normal-case tracking-normal"
                   disabled={isLocked}
                   onClick={() => void selectFocusedMeeting("manual")}
-                  variant="secondary"
+                  variant="outline"
                 >
                   <CalendarPlus className="h-4 w-4" aria-hidden="true" />
                   <span className="hidden sm:inline">Nouveau meeting</span>
